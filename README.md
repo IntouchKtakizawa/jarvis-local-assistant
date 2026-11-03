@@ -1,6 +1,10 @@
 # Kenta’s JARVIS
 
-IMPORTANT : THIS AI IS MADE FOR ME PERSONALLY WHICH MEANS YOU NEED TO FINE TUNE IT TO YOUR LIKING
+A personal assistant prototype configured around my own workflow. New users need to configure their own model connection and preferences; model fine-tuning is not required.
+
+**Stack:** Node.js, browser JavaScript, HTML/CSS, local JSON storage, and model-provider adapters. **Status:** experimental personal project, not a hosted assistant service.
+
+For code review, start with `server/agent.js` (tool loop), `server/tools.js` (tool execution), `server/context.js` (context selection), and `test/` (regression tests). [Security model](SECURITY.md) · [Architecture audit](ARCHITECTURE-AUDIT.md)
 
 A personal assistant with a futuristic Doge interface, native AI tool calling, visual answers, local voice, saved conversations, notes, personal memory and configurable add-ons.
 
@@ -18,7 +22,7 @@ Double-click **Start-JARVIS.command**, or run `npm install` followed by `npm sta
 
 The default model is **GPT-6-Luna** through the existing official ChatGPT sign-in. Use Settings to sign in or choose another available model. No API key is required for this configured route. Your selected account’s ChatGPT usage limits apply; requests never silently switch to paid API-key billing or another provider. Access can still be refused by OpenAI based on account, region, policy or usage.
 
-## What changed
+## Model and tool execution
 
 Typed chat requests go to the model with a task-selected tool catalog. The model chooses native function calls, Jarvis executes validated tools locally, displays their real results, and sends those results back to the model. Tool status appears in the conversation. An image request is no longer routed by a list of particular phrases.
 
@@ -108,7 +112,7 @@ For manual speech-recognition startup:
 whisper-server --host 127.0.0.1 --port 8080 -m models/ggml-base.en.bin -l en
 ```
 
-On a fresh Mac, install whisper.cpp and download a compatible English model first. On this Mac the runtime and model are already installed. Browser microphone permission is needed for actual recording.
+On a fresh Mac, install whisper.cpp and download a compatible English model first. Install these separately on your own Mac; the runtime and model are not bundled in this repository. Browser microphone permission is needed for actual recording.
 
 ## Entirely local model option
 
