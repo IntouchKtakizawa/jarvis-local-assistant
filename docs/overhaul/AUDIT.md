@@ -87,6 +87,46 @@ so this branch must not be merged or pushed without approval.
 16. **Tokens stored as a 0600 JSON file**, not in the macOS Keychain. Acceptable for a
     local single-user app; documented rather than changed (see report).
 
+### Found during implementation
+
+17. **Replies were not streamed.** Both providers received the full answer before
+    anything appeared, although the UI showed a typing indicator. Long answers
+    looked frozen and Stop could not show partial text.
+18. **Doubled comma in the greeting** once a name is set (CSS already inserts ", ").
+19. **Settings content below the fold could not be scrolled into view** after the
+    settings dialog gained tabs.
+20. **Disposing a map during its first layout threw** (`_leaflet_pos`).
+21. **The launcher ignored `PORT` in `.env`** and opened the wrong address.
+22. **The live GitHub Pages site does not start (pre-existing on `main`).** Commit
+    47357c6 reformatted imports to double quotes, and `scripts/build-pages.js` only
+    rewrote single-quoted `/vendor/` imports. The published `message-ui.js` imports
+    `/vendor/marked.js`, which is a 404 under the `/jarvis-local-assistant/` subpath,
+    so the interface script never runs on the website. Verified by fetching the live
+    file and by serving the 47357c6 build under the subpath in headless Chromium.
+
+## Resolution status
+
+| # | Status | Commit |
+| --- | --- | --- |
+| 1 Launcher | Fixed: one-step launcher installs dependencies and opens the app | be35a03 |
+| 2 Chats deleted | Fixed: overflow is archived, never deleted; archive is searchable | be35a03 |
+| 3 Voice out of the box | Improved: managed speech service, in-app model download, setup step; still needs `brew install whisper-cpp` | 807267e |
+| 5 Corrupt workspace | Fixed: damaged file set aside, fresh start, visible notice | be35a03 |
+| 6 Retry duplicates | Fixed | 2b51035 |
+| 7 Coupled caps | Fixed: one server-side context budget; 1,000 messages per chat | 2b51035 |
+| 8 Provider by env var | Fixed: switch in Settings without restart | 807267e |
+| 9 Errors | Fixed: human explanation, recovery action, technical details | 2b51035, 807267e |
+| 10 Chat controls | Fixed | 2b51035 |
+| 11 Hardcoded identity | Fixed in UI and prompt; ChatGPT sign-in `agent_name_hint` left unchanged | 2b51035 |
+| 12 Voice | Fixed: adaptive VAD, configurable pause, mic selection, error state, interruption, chunked speech | 807267e, 02c6d2e |
+| 13 Diagnostics | Fixed | 807267e |
+| 14 Memory and data | Fixed: edit/search memory and notes, export all, delete all with typed confirmation | 2b51035, 807267e |
+| 15 Leaflet | Fixed: loaded on first map | 5d50308 |
+| 16 Token storage | Unchanged (documented limitation) | — |
+| 17 Streaming | Fixed for both providers | 2b51035 |
+| 18–21 | Fixed | 02c6d2e, 807267e, 5d50308, this release |
+| 22 Pages build | Fixed: quote-agnostic rewrite, build fails on root-relative imports, website smoke test | this release (not deployed) |
+
 ## Hazard noted before implementation
 
 Workspace data is keyed by a hash of the account id: the ChatGPT account id, or the

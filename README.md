@@ -1,133 +1,144 @@
-# Kenta’s JARVIS
+# JARVIS
 
-A personal assistant prototype configured around my own workflow. New users need to configure their own model connection and preferences; model fine-tuning is not required.
+A personal assistant that runs on your Mac: chat and talk to it, ask it to remember things, keep notes, and see answers as maps, weather, photos and small interactive panels. Your conversations, notes and memories are stored on your computer.
 
-**Stack:** Node.js, browser JavaScript, HTML/CSS, local JSON storage, and model-provider adapters. **Status:** experimental personal project, not a hosted assistant service.
+**Status:** experimental personal project, not a hosted service. [Security model](SECURITY.md) · [Overhaul audit](docs/overhaul/AUDIT.md) · [Performance](docs/overhaul/PERFORMANCE.md)
 
-For code review, start with `server/agent.js` (tool loop), `server/tools.js` (tool execution), `server/context.js` (context selection), and `test/` (regression tests). [Security model](SECURITY.md) · [Architecture audit](ARCHITECTURE-AUDIT.md)
+## Supported computers
 
-A personal assistant with a futuristic Doge interface, native AI tool calling, visual answers, local voice, saved conversations, notes, personal memory and configurable add-ons.
+| | |
+| --- | --- |
+| **Supported** | macOS on Apple Silicon (M1 or newer). Developed and tested on an M-series Mac. |
+| **Should work, not tested** | macOS on Intel. |
+| **Not supported** | Windows and Linux. The app may start, but the assistant's voice uses macOS speech and the launcher is a macOS `.command` file. |
 
-## GitHub website
+**Requirements:** Node.js 22.9 or newer ([nodejs.org](https://nodejs.org) or `brew install node`), a modern browser (Safari, Chrome, Edge or Firefox), and one AI connection (below). 8 GB of memory is enough with a ChatGPT account or a small local model.
 
-The interface is deployed with GitHub Pages at https://intouchktakizawa.github.io/jarvis-local-assistant/. The AI backend runs on your Mac; keep Jarvis running there while using the website. This setup works in a browser on that Mac, not on another device.
+## Install and start
 
-Open the local app at http://127.0.0.1:3210/, click **⌁**, and generate a pairing code. Enter that code in **Connect to Mac** on the GitHub website. If your browser asks for local network access, allow the connection to your own Mac. Sign in to ChatGPT in the local app. Paired browsers expire after 90 days and can be revoked from the local app.
+1. Download or clone this repository.
+2. Double-click **Start-JARVIS.command**. (First time only: if macOS blocks it, right-click it → Open.)
 
-GitHub contains source and static assets only. Tokens, notes, memory and saved chats remain in the ignored `.local/` directory on the Mac.
+The launcher checks your Node.js version, installs what it needs the first time (about 5 small packages), starts JARVIS and opens **http://127.0.0.1:3210/** in your browser. If JARVIS is already running it just opens the page. Keep the Terminal window open while you use JARVIS; close it to quit.
 
-## Start
+From a terminal you can instead run `npm run app` (the same launcher) or `npm start` (server only; no install step, no browser).
 
-Double-click **Start-JARVIS.command**, or run `npm install` followed by `npm start`. Open **http://127.0.0.1:3210/**. The launcher starts the installed local Whisper recognizer when available. Node.js 22.9 or newer is required.
+The first time, a short **setup** walks you through: your name, a system check, connecting an AI, the microphone and voice, and a test message. Every step can be skipped and changed later in **Settings**. To see it again: Settings → Advanced → Run setup again.
 
-The default model is **GPT-6-Luna** through the existing official ChatGPT sign-in. Use Settings to sign in or choose another available model. No API key is required for this configured route. Your selected account’s ChatGPT usage limits apply; requests never silently switch to paid API-key billing or another provider. Access can still be refused by OpenAI based on account, region, policy or usage.
+## Connecting an AI
 
-## Model and tool execution
+Choose one in Settings → Basic → AI connection. Each choice keeps its **own** conversations and memory; "Copy conversations from…" copies them across without deleting anything.
 
-Typed chat requests go to the model with a task-selected tool catalog. The model chooses native function calls, Jarvis executes validated tools locally, displays their real results, and sends those results back to the model. Tool status appears in the conversation. An image request is no longer routed by a list of particular phrases.
+| | ChatGPT account | Local model (Ollama) |
+| --- | --- | --- |
+| Where the thinking happens | OpenAI's servers | Your Mac |
+| Cost | Included in your ChatGPT plan; that plan's usage limits apply | Free |
+| Setup | Click **Continue with ChatGPT** and sign in | Install Ollama, download a model |
+| Speed and quality | Best | Depends on the model and your Mac |
 
-The tool loop supports multiple calls and follow-ups, with a limit of 12 tool executions across seven model turns for one request. Tool errors are returned to the AI as errors, and unavailable/disabled tools cannot execute. The direct Find images button remains an explicit manual feature.
+**ChatGPT account** uses OpenAI's "Sign in with ChatGPT" preview. No API key is needed and requests never switch to separately billed API usage. OpenAI may still refuse access because of account, region, policy or usage limits; JARVIS shows the reason and a way to fix it. Separately billed OpenAI **API keys are not supported** in this version. Sign-in tokens are stored on your Mac in `.local/auth/` (file permissions 600), never in the browser.
 
-The ChatGPT connection uses namespaced function tools, `store:false`, `stream:true`, explicit conversation context, and `function_call_output` messages. Completed SSE output items are retained even when the final response’s output array is empty. See the official [preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) and [function-calling guide](https://developers.openai.com/api/docs/guides/function-calling).
+**Local model (Ollama):**
 
-## Live interactive panels
+1. Install Ollama from [ollama.com/download](https://ollama.com/download) and open it.
+2. In Terminal: `ollama pull qwen2.5:3b` (about 2 GB; recommended for 8 GB Macs). Larger models answer better but are slower; JARVIS warns when a model is over 5.5 GB, which may be slow or run out of memory on an 8 GB Mac.
+3. JARVIS detects Ollama automatically. Pick the model in Settings → Model.
 
-Ask naturally for an interface: “Start a timer for 25 minutes,” “Build a trip budget with editable costs and a running total,” “Make a packing checklist,” or “Give me a counter and a progress tracker.” The AI calls `show_ui` with a declarative component specification; the browser renders real controls. There is no phrase-based timer routing and no generated JavaScript execution.
+Use a model that supports tool calling (Qwen 2.5, Llama 3.1+, Mistral). Ollama's address, temperature and context length are in Settings → Advanced. Even with a local model, the internet features (web research, weather, maps, photos) contact public services; turn **Internet** off in the message box to stop that.
 
-Panels support countdowns, stopwatches, editable checklists, text/number/date/time fields, sliders, selects, calculated metrics, progress bars, charts, tables, and buttons with local actions. Formulas can reference inputs, such as `{price}*{quantity}`. Chat follow-ups can pause a timer or change a panel value using `control_ui`. Panel titles are drag handles; arrow keys also move a focused title bar. Minimize sends a window to the panel dock, and Live panels brings windows back.
+**Test connection** (Settings → Basic) sends a one-word request and reports the model and response time.
 
-Visual answers have **Pop out** controls, and the AI can move weather, maps, image galleries, planners and information cards into floating windows. These visual popouts last for the current page session. Composed live panels and their values persist per account in this browser. Current panel values accompany your chat requests so the AI can refer to and control them. Timers use absolute deadlines, so a reload does not restart them; alerts appear in the page while it remains open. Closed browsers cannot show completion alerts. Opening an old conversation does not restart or reopen its timers automatically.
+## Voice
 
-This is a composable interface system for local browser interactions. Actions that use external accounts, run applications, or change external services still require an actual supported integration. Live panels can be disabled in Add-ons.
+Voice is optional.
 
-## Add-ons and workspace
+- **The assistant's voice** uses the voices built into macOS. Choose a voice, speed and volume in Settings → Voice and press **Preview**.
+- **Speech recognition** (talking to JARVIS) uses [whisper.cpp](https://github.com/ggml-org/whisper.cpp), which runs on your Mac:
+  1. `brew install whisper-cpp`
+  2. Settings → Microphone → **Download speech model** (one time, about 142 MB, stored in `models/`).
 
-Click **⊞** in the top-right toolbar to open the workspace:
+  JARVIS starts speech recognition when you first use the microphone and stops it after a few idle minutes to save memory (Settings → Advanced).
 
-- **Add-ons:** enable/disable web research, image galleries, maps, weather, visual answers, the local planner, calculator, notes and personal memory.
-- **Conversations:** resume or delete automatically saved chats. Up to 30 are retained on this Mac, including their visual panels.
-- **Memory:** view, add or remove facts that carry into new chats. The model saves facts only when you explicitly ask it to remember something. Disable Personal memory to exclude saved facts from model context.
-- **Notes:** create, search or delete local notes.
+Click the microphone to dictate: what you said appears in the message box to check before sending. **Live voice** (Voice mode → Start live voice) is hands-free and turn-based: speak, pause, hear the answer, then it listens again. The pause length is adjustable (Settings → Microphone → "Pause before sending"). It adapts to background noise and ignores clicks; if it hears nothing twice in a row it pauses itself. Press the microphone while JARVIS is speaking to interrupt it; Escape or **End live voice** stops everything. The microphone is only on while the listening indicator shows.
 
-Example requests:
+"Local voice" means your **audio** never leaves the Mac. The **text** of what you said is sent to the AI like a typed message, so with a ChatGPT account it goes to OpenAI.
 
-- “I’d love to see what the surface of Mars looks like. Put some photographs here.”
-- “Is it likely to rain in Tokyo tomorrow? Show me the temperature curve.”
-- “I want to understand where Iceland is geographically. Open an interactive view.”
-- “Give me a place to arrange my coming seven days.”
-- “What is 18 percent of 245?”
-- “Remember that I prefer concise answers.”
-- “Save a note titled Trip ideas with these three places…”
+## Everyday use
 
-## Custom public-data add-ons
+- **Conversations** are saved automatically. Rename, search (⌘K) and delete them in Conversations. The 40 most recent are listed; older ones are archived on disk, never deleted, and still searchable.
+- **Chat controls:** stop a reply (Escape), regenerate, edit and resend (↑ edits your last message), copy replies or code blocks. Failed requests keep your message with a **Retry** button. Drafts are kept per conversation.
+- **Memory:** say "Remember that I prefer short answers." Search, edit and delete memories in Memory. Only memories relevant to a request are sent with it. Turn memory off in Workspace → Add-ons.
+- **Notes:** "Save this as a note." Search, edit and delete in Workspace → Notes.
+- **Personalisation:** your name, reply length, style and language in Settings → Personalisation.
+- **Visual answers:** weather (Open-Meteo), maps (OpenStreetMap), photos (Wikimedia), a local planner and interactive panels (timers, checklists, calculators). Each can be turned off in Workspace → Add-ons.
+- **Web research:** with Internet on, JARVIS can search and read public pages and links its sources. Pages are treated as untrusted data and cannot give JARVIS instructions.
+- **Shortcuts:** ⌘⇧O new chat · ⌘K conversations · ⌘, settings · ⌘⇧C copy last reply · / focus the message box · Escape stop.
 
-Expand **Install a public-data add-on** in the Add-ons tab. Paste a manifest or choose the exchange-rate example. Imported add-ons start **disabled** so you can inspect them before enabling. The working example is also in `public/addons/exchange-rates.json`.
+**Not available in this version:** reminders or notifications when JARVIS is closed (timers only alert while the page is open), email, calendar accounts (the planner is local to this browser), files on your computer, and controlling other apps.
 
-A manifest contains `id`, `name`, `description`, a public HTTPS JSON `endpoint`, and a `parameters` object mapping simple query-parameter names to descriptions. The AI receives a function definition; argument values become URL query parameters in a read-only GET request. A structured result card displays the returned JSON data.
+## Privacy
 
-Custom add-ons cannot run arbitrary code, access local networks, inject browser HTML, make write requests, or reuse this chat’s connected app credentials. Authenticated services and Google Calendar sync need separate integration work. A public endpoint can still rate-limit or fail.
+| Stays on this Mac | Sent to the AI provider with each request |
+| --- | --- |
+| Conversations, notes, memories, preferences, settings, sign-in tokens, your voice recordings | Your message, the recent conversation, relevant memories and notes, and tool results used for the answer |
 
-## Saved conversations and memory
+Everything is stored in `.local/` (or `JARVIS_DATA_DIR`). **Settings → Privacy → Export all my data** downloads everything as one JSON file. **Delete all my data** erases the current workspace after you type DELETE; sign-in is not removed (use Sign out for that).
 
-Conversations, notes, preferences and custom manifests are kept in protected, account-separated JSON files under `.local/workspace/`. Chat credentials remain in `.local/auth/`; neither directory belongs in source control or source packages.
+The diagnostic log (Settings → Advanced → Export diagnostic log) contains system status and error codes only — no conversations, credentials, e-mail addresses or home folder paths.
 
-- One conversation stores up to 39 complete user/assistant exchanges. Model context uses a 48,000-character recent-history budget, preserving complete exchanges and the latest request; matching older exchanges are included as bounded, labelled excerpts.
-- Up to 30 saved conversations are retained. Other archived chats are not automatically all included in prompts.
-- Up to 100 explicit personal-memory facts, at most 1,000 characters each, can be saved.
-- Up to 100 notes, at most 20,000 characters each, can be saved.
-- New chat clears the active context while leaving saved conversations and personal memory available.
-- Reload restores the active saved conversation. Export/backup the protected workspace folder yourself if you need an independent backup.
+## Troubleshooting
 
-Storage is local, but model inference is cloud-based by default. The active chat context and relevant personal-memory facts and selected project records are sent to the connected model. Tool results used for a reply are also sent. Do not save secrets as personal memory.
+Start with **Settings → Advanced → Run diagnostics**: each line says what is wrong and how to fix it.
 
-## Selective context and project records
+| Problem | Fix |
+| --- | --- |
+| "JARVIS couldn't reach its local service" | The Terminal window running JARVIS was closed or JARVIS stopped. Double-click Start-JARVIS.command, then press **Reconnect**. |
+| "Node.js 22.9 or newer is required" | Install the current Node.js from nodejs.org, then start again. |
+| ChatGPT: "sign-in expired" | Settings → AI connection → Continue with ChatGPT. Your conversations are kept. |
+| ChatGPT: usage limit | Wait for your plan's limit to reset, or switch to a local model. |
+| Ollama "isn't running" | Open the Ollama app. JARVIS reconnects by itself. |
+| Ollama "has no models" / "model not found" | `ollama pull qwen2.5:3b`, then choose it in Settings → Model. |
+| Replies are very slow with Ollama | Use a smaller model (3B). Close other large apps on 8 GB Macs. |
+| Microphone "blocked" | System Settings → Privacy & Security → Microphone → allow your browser, then reload. |
+| "Speech recognition isn't installed" | `brew install whisper-cpp`, then Settings → Microphone → Download speech model. |
+| Live voice stops by itself | It heard nothing twice. Move closer or raise input volume; Settings → Microphone → Test microphone shows the level. |
+| "Saved data was damaged and has been set aside" | JARVIS kept the damaged file as `<name>.corrupt-<time>.json` in `.local/workspace/` and started fresh. Nothing was deleted. |
+| Port 3210 already in use | Set `PORT=3211` in `.env` and start again. |
 
-JARVIS classifies the current request using a small local ruleset before calling the model. Clear requests receive relevant tool groups only; ambiguous requests retain the enabled catalog as a compatibility fallback. Disabled add-ons and Internet restrictions still apply at execution. Email/GitHub requests never substitute public web search for absent private integrations. A percentage calculation uses only the local calculator; greetings use no tools.
+## Configuration
 
-Memory retrieval ranks lexical matches, task categories and communication preferences, capped at 12 facts / 6,000 characters. Memory remains local and account-separated. It is not a semantic search engine; use clear names and keywords for reliable retrieval.
+Most options are in Settings. Optional `.env` values (copy `.env.example`): `PORT`, `AI_PROVIDER` (`chatgpt` or `ollama`, the first-run default), `OLLAMA_URL`, `OLLAMA_MODEL`, `MACOS_VOICE`, `WHISPER_URL` (use your own whisper-server), `WHISPER_BIN`, `JARVIS_DATA_DIR`, `JARVIS_NO_OPEN=1` (don't open the browser), `WEATHER_CITY`.
 
-Open **Workspace → Projects** to add or edit purpose, architecture, stack, decisions, current progress, bugs, repository and deployment information. Add future projects by name without changing code. Records are stored per account alongside notes, independently of the core prompt. StageWrite Studio, OpenBridge, KineticForm and Town Simulation names are recognized, but no technical facts are invented or preloaded. Chat can retrieve records and save them when explicitly requested. Disabling Project context excludes records and their tools.
+## Using the GitHub Pages website
 
-The core prompt is shared by both existing provider adapters. Relevant records have a 12,000-character budget; relevant older conversation excerpts have a 6,000-character budget. Tool outputs are limited to 16,000 serialized characters each and 64,000 cumulatively, with explicit truncation notices; model tool-call records remain paired with outputs. Saved transcripts are preserved. These are character budgets, not model-specific token guarantees.
+The interface is also published at https://intouchktakizawa.github.io/jarvis-local-assistant/. It still talks to JARVIS running on your Mac: in the local app click **⌁** to generate a pairing code, then enter it in **Connect to Mac** on the website. Settings, diagnostics, export and sign-in are only available in the local app. Paired browsers expire after 90 days and can be revoked.
 
-The tool runner enforces explicit-request checks for model-originated memory, note and project writes. Existing tools cannot send email, publish, modify repositories, or delete files. Future consequential integrations need a real confirmation flow. UI results describe browser operations as requested where no rendering acknowledgment exists.
+## Architecture
 
-## V2 request progress and diagnostics
-
-Open **Workspace → Activity** for the last 40 requests. It shows which tools were offered and used, confirmed results versus browser dispatch, failures, cancellations and interruptions. Request details show model-call counts, selected memory/project counts, omitted messages, context character counts and duration. These are operational measurements, not billing/token estimates or a guarantee that the overall task succeeded.
-
-Activity is stored in small account-separated files under `.local/workspace/activity/`, independently of saved transcripts. It contains no raw prompts, replies, tool arguments, tool results or credentials. A server restart marks unfinished records interrupted; it never automatically retries an action. Follow-ups can receive relevant prior execution status from the same conversation.
-
-Failed and cancelled replies now save the user request, the failure and completed tool outcomes. Reloading or continuing a chat preserves partial progress, including a note or memory saved before a provider failure. This does not guarantee exactly-once execution across a crash between a write and its activity update; check saved data before repeating an uncertain action.
-
-V2 also handles public GitHub research without pretending to have private GitHub access, scopes memories to custom project names/aliases, rejects quoted persistence commands, redacts credential-like operational errors, and uses exact serialized tool-output budgets. The existing stack, sign-in and enabled integrations remain in place. See `V2-AUDIT.md` for the implementation audit and verification limits.
-
-## Local voice
-
-Whisper recognizes speech on this Mac. The default macOS `Daniel` voice reads replies locally. Live voice is turn-based: speak, pause, hear a response, then listening resumes. End live voice or Escape stops it. It is not OpenAI’s Realtime Voice service and cannot be interrupted by speaking over the assistant.
-
-For manual speech-recognition startup:
-
-```sh
-whisper-server --host 127.0.0.1 --port 8080 -m models/ggml-base.en.bin -l en
+```
+Browser (public/)                         Node.js server (server/), 127.0.0.1 only
+  app.js          chat, voice loop  ──►     index.js       HTTP API, host/origin checks, CSP
+  settings-ui.js  Settings              │   agent.js       tool loop (≤7 model turns, ≤12 tools)
+  setup-ui.js     first-run setup       │   chatgpt.js     ChatGPT sign-in provider (streaming)
+  workspace-ui.js conversations, memory │   ollama.js      Ollama provider (streaming)
+  voice-core.js   turn detection,       │   context.js     history budget, relevant excerpts
+                  speech chunking       │   tools.js       validated tools, permission checks
+  chat-tools.js   code blocks, errors   │   workspace.js   JSON storage, archive, recovery
+  message-ui.js   safe Markdown         │   settings.js    validated app settings
+                                        │   speech.js      whisper-server lifecycle + model download
+                                        │   voice.js       macOS speech synthesis
+                                        └   diagnostics.js checks + sanitised log
 ```
 
-On a fresh Mac, install whisper.cpp and download a compatible English model first. Install these separately on your own Mac; the runtime and model are not bundled in this repository. Browser microphone permission is needed for actual recording.
+Replies stream to the browser as newline-delimited JSON events (tokens, tool status, results). Data is written atomically to JSON files under `.local/`; older workspace files are read as-is and upgraded in memory, so existing conversations, memories and notes carry over unchanged.
 
-## Entirely local model option
+## Development
 
-Set `AI_PROVIDER=ollama`, `OLLAMA_URL=http://127.0.0.1:11434`, and `OLLAMA_MODEL` in `.env`, then restart. Choose an Ollama model that supports tool calling. This adapter supports native tool calls, but the live end-to-end tests for this release use the connected GPT-6-Luna model. Internet add-ons still contact external services; disabling Internet removes network tools from the model’s catalog.
+```sh
+npm test           # unit and integration tests (node:test)
+npm run test:e2e   # headless browser journeys (Playwright, mock AI and speech servers) + website smoke test
+node scripts/measure.mjs        # server start-up and API latency
+node scripts/measure-page.mjs   # what the browser downloads at startup
+```
 
-## Visuals and limitations
-
-Weather comes from Open-Meteo, with current values, a 24-hour graph and seven-day forecasts. Bangkok is the default city unless another city is known; set `WEATHER_CITY` to change that default. Forecast results are cached for five minutes.
-
-Maps use Leaflet, Nominatim geocoding and OpenStreetMap tiles with attribution. Geocoding requests are cached and serialized at no more than one per second. Photos use credited Wikimedia images. Public page reading validates and pins public DNS addresses, checks redirects, rejects private-network targets, and bounds response size/time.
-
-The calendar is an editable **local planner**, not connected Google Calendar data. Plans persist separately in browser storage, scoped to the selected Jarvis account. No email sending, computer control, private-file search, authenticated third-party services or background reminders are available in this build.
-
-Remote content is untrusted data. It cannot replace assistant instructions. Markdown is sanitized, raw model HTML is disabled, and direct image embeds are restricted to Wikimedia. The model can still make mistakes; visible tool results and source links show what was actually fetched or executed.
-
-## Checks
-
-Run `npm test`. V2 adds interruption recovery, task-state isolation, permission and routing edge cases, privacy redaction and exact serialization-budget checks. Tests also cover authentication, streaming, tool-loop execution, disabled add-ons, safe arithmetic, account-separated durable storage, manifest validation, public-page protections and existing visual data services. Browser checks exercise natural requests, real photos/maps/weather, conversation restoration, memory across new chats, notes, add-on installation and mobile layouts.
+The end-to-end suite starts JARVIS with a scripted Ollama stand-in, a fake microphone and a mock speech recogniser, and writes screenshots and `report.json` to `test/e2e/output/`. It does not test the real ChatGPT sign-in or real speech recognition.

@@ -11,9 +11,9 @@ function loadLeaflet() {
   leaflet ??= new Promise((resolve, reject) => {
     const css = document.createElement("link");
     css.rel = "stylesheet";
-    css.href = "/vendor/leaflet.css";
+    css.href = new URL("./vendor/leaflet.css", import.meta.url).href; // also works under the GitHub Pages subpath
     const script = document.createElement("script");
-    script.src = "/vendor/leaflet.js";
+    script.src = new URL("./vendor/leaflet.js", import.meta.url).href;
     script.onload = () => resolve();
     script.onerror = () => {
       leaflet = null;

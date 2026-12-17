@@ -9,6 +9,12 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
+// Read .env the same way the server does, so a custom PORT is honoured here too.
+if (existsSync(join(root, ".env")) && typeof process.loadEnvFile === "function") {
+  try {
+    process.loadEnvFile(join(root, ".env"));
+  } catch {}
+}
 const port = Number(process.env.PORT || 3210);
 const url = `http://127.0.0.1:${port}/`;
 const say = (text) => console.log(`\n  ${text}`);

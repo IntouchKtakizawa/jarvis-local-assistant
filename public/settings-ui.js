@@ -62,7 +62,24 @@ export function initSettings({ api, refresh, speak, stopSpeech, workspaceUI, get
   // ── Load ──
   async function load() {
     if (isHosted) {
-      for (const id of ["#section-connection .provider-choice", "#test-connection"]) $(id)?.setAttribute("hidden", "");
+      // The website can only chat through a paired Mac; these need the local app.
+      for (const id of [
+        "#section-connection .provider-choice",
+        "#test-connection",
+        "#copy-workspace",
+        "#export-data",
+        "#speech-card",
+        "#tab-advanced",
+      ])
+        $(id)?.setAttribute("hidden", "");
+      if (!$("#hosted-note")) {
+        const note = document.createElement("p");
+        note.id = "hosted-note";
+        note.className = "fine";
+        note.textContent =
+          "You’re using the JARVIS website. AI connection, speech recognition, diagnostics and data export are managed in the JARVIS app on your Mac (http://127.0.0.1:3210).";
+        $("#settings-basic").prepend(note);
+      }
       return null;
     }
     const r = await api("/api/settings");

@@ -255,10 +255,44 @@ export const journeys = [
     },
   },
   {
+    name: "accessibility: every visible control has a name (main view, Settings, setup)",
+    async run({ page, assert }) {
+      const unnamed = () =>
+        page.evaluate(() => {
+          const visible = (e) => e.offsetParent !== null || getComputedStyle(e).position === "fixed";
+          const name = (e) =>
+            (e.getAttribute("aria-label") ||
+              (e.getAttribute("aria-labelledby") || "").split(" ").map((id) => document.getElementById(id)?.textContent || "").join(" ") ||
+              [...(e.labels || [])].map((l) => l.textContent).join(" ") ||
+              (e.closest("label")?.textContent ?? "") ||
+              e.textContent ||
+              e.title ||
+              e.placeholder ||
+              e.querySelector("img")?.alt ||
+              "").trim();
+          const scope = document.querySelector("dialog[open]") || document;
+          return [...scope.querySelectorAll("button, a[href], input:not([type=hidden]), select, textarea")]
+            .filter(visible)
+            .filter((e) => !name(e))
+            .map((e) => e.outerHTML.slice(0, 90));
+        });
+      let missing = await unnamed();
+      await page.keyboard.press("ControlOrMeta+Comma");
+      await page.locator("#settings").waitFor({ state: "visible" });
+      missing = missing.concat(await unnamed());
+      await page.locator("#tab-advanced").click();
+      missing = missing.concat(await unnamed());
+      await page.locator("#tab-basic").click();
+      await page.locator("#settings .close-button").click();
+      assert(missing.length === 0, "unnamed controls: " + missing.join(" | "));
+    },
+  },
+  {
     name: "export all data, then delete everything only after typing DELETE",
     async run({ page, assert, base }) {
       const exported = await (await page.request.get(base + "api/export")).json();
       assert(exported.format === "jarvis-workspace-export" && exported.conversations?.length > 0, "export missing chats");
+      if (!(await page.locator("#settings").isVisible())) await page.keyboard.press("ControlOrMeta+Comma");
       await page.locator("#settings summary", { hasText: "Delete all my data" }).click();
       await page.locator("#delete-confirm").fill("yes");
       await page.locator("#delete-all-form").getByRole("button", { name: "Delete everything" }).click();

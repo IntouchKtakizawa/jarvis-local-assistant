@@ -48,12 +48,13 @@ async function rewrite(dir) {
     let s = await readFile(file, "utf8");
     if (entry.name === "index.html")
       s = s.replace(/(href|src)="\/(?!\/)/g, '$1="./');
+    // Accept either quote style and spacing: source formatting must not break the build.
     if (entry.name === "connection.js")
-      s = s.replace(/const local=.*?;/, "const local=false;");
+      s = s.replace(/const local\s*=.*?;/, "const local = false;");
     s = s
-      .replace(/from '\/vendor\//g, "from './vendor/")
-      .replace(/replaceState\(null,'','\/\?/g, "replaceState(null,'','./?")
-      .replace(/replaceState\(null,'','\/'\)/g, "replaceState(null,'','./')");
+      .replace(/from\s+(['"])\/vendor\//g, "from $1./vendor/")
+      .replace(/replaceState\(\s*null,\s*(['"])\1,\s*(['"])\/\?/g, "replaceState(null, $1$1, $2./?")
+      .replace(/replaceState\(\s*null,\s*(['"])\1,\s*(['"])\/\2\)/g, "replaceState(null, $1$1, $2./$2)");
     s = s
       .replace(/(from\s+['"])(\.\/[^'"]+\.js)(['"])/g, `$1$2?v=${revision}$3`)
       .replace(
@@ -68,6 +69,14 @@ await writeFile(join(dist, ".nojekyll"), "");
 const index = await readFile(join(dist, "index.html"), "utf8");
 if (/(?:src|href)="\/(?!\/)/.test(index))
   throw new Error("Root-relative assets would break on a GitHub project site.");
+for (const name of await readdir(dist)) {
+  if (!name.endsWith(".js")) continue;
+  const code = await readFile(join(dist, name), "utf8");
+  if (/from\s+['"]\/(?!\/)/.test(code))
+    throw new Error(`${name} imports a root-relative module, which would break on a GitHub project site.`);
+  if (name === "connection.js" && !/const local = false;/.test(code))
+    throw new Error("connection.js was not switched to website mode.");
+}
 console.log(
   "Built GitHub Pages interface in dist/. Private backend data and credentials are excluded.",
 );
