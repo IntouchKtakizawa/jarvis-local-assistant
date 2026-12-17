@@ -44,9 +44,9 @@ so this branch must not be merged or pushed without approval.
 3. **Voice input never works out of the box.** No Whisper model is bundled and the
    real install's `models/` is empty. The only remedy is a terminal command in the
    README. The UI says "Start whisper-server".
-4. **Long voice recordings fail.** The client sends 16-bit WAV at the device rate
-   (typically 48 kHz ≈ 96 KB/s). The server limit is 2.2 MB, so anything over ~22 s
-   is rejected with "Request too large", although the UI advertises 45 s.
+4. ~~Long voice recordings fail.~~ **Withdrawn after re-reading the code:** the client
+   already resamples to 16 kHz mono (`wav()`), so 45 s ≈ 1.44 MB, under the 2.2 MB
+   limit. Kept here so the correction is visible.
 5. **A corrupted workspace file blocks the whole app.** `Workspace.load` throws on
    invalid JSON, so every request fails with no recovery path.
 

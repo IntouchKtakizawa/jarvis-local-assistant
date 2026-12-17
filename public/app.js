@@ -2,6 +2,7 @@ import { initFloatingUI } from "./floating-ui.js";
 import { apiFetch, isHosted, initConnection } from "./connection.js";
 import { initWorkspace, renderResult } from "./workspace-ui.js";
 import { renderMessage } from "./message-ui.js";
+import { copyText, flash, autoTitle, explainError } from "./chat-tools.js";
 import { renderMap } from "./map-ui.js";
 import { renderPlanner } from "./planner-ui.js";
 import { renderWeather } from "./weather-ui.js";
@@ -33,10 +34,55 @@ let history = [],
   speechEpoch = 0,
   recording = null,
   recordStarting = false;
+// The server budgets model context; the client only bounds request size.
+const MAX_SENT_MESSAGES = 400;
+const views = [];
+const store = {
+  get(key) {
+    try {
+      return localStorage.getItem("jarvis." + key);
+    } catch {
+      return null;
+    }
+  },
+  set(key, value) {
+    try {
+      if (value === null || value === "") localStorage.removeItem("jarvis." + key);
+      else localStorage.setItem("jarvis." + key, value);
+    } catch {}
+  },
+};
+function draftKey() {
+  return "draft." + (conversationId || "new") + "." + (activeAccount || "local");
+}
+function modelKey() {
+  return "model." + (status.provider || "chatgpt");
+}
+function preferences() {
+  return workspaceUI?.state?.preferences || {};
+}
+function displayName() {
+  return (preferences().name || "").trim();
+}
+function applyName() {
+  const name = displayName();
+  states.idle[1] = name ? `Right here, ${name}.` : "Right here.";
+  const heading = document.querySelector("#hero-welcome h1 span");
+  if (heading) heading.textContent = name ? `${name}?` : "";
+  const h1 = document.querySelector("#hero-welcome h1");
+  if (h1?.firstChild?.nodeType === 3)
+    h1.firstChild.textContent = name ? "What’s on your mind, " : "What’s on your mind?";
+  const owner = document.querySelector("#workspace-owner");
+  if (owner) owner.textContent = name ? `${name}’s workspace` : "Your workspace";
+  const avatar = document.querySelector("#workspace-avatar");
+  if (avatar) avatar.textContent = (name || "J").charAt(0).toUpperCase();
+  for (const label of document.querySelectorAll(".message.user .message-label"))
+    label.textContent = (name || "You").toUpperCase();
+}
 const states = {
   idle: [
     "READY WHEN YOU ARE",
-    "Right here, Kenta.",
+    "Right here.",
     "Talk naturally. I’ll take it from here.",
   ],
   offline: [
@@ -126,6 +172,7 @@ async function refresh({ quiet = false } = {}) {
       conversationId = null;
       disposePanels();
       $("#messages").replaceChildren();
+  views.length = 0;
       message("assistant", "Account changed. A fresh conversation is ready.");
     }
     activeAccount = nextAccount;
@@ -147,19 +194,23 @@ async function refresh({ quiet = false } = {}) {
       option.value = "";
       $("#model").append(option);
     }
+    const remembered = store.get(modelKey());
     $("#model").value = status.models.some((m) => m.id === current)
       ? current
-      : status.models.some((m) => m.id === status.defaultModel)
-        ? status.defaultModel
-        : $("#model").options[0].value;
+      : status.models.some((m) => m.id === remembered)
+        ? remembered
+        : status.models.some((m) => m.id === status.defaultModel)
+          ? status.defaultModel
+          : $("#model").options[0].value;
     const cloud = status.provider === "chatgpt",
       auth = status.auth;
     $(".privacy").textContent = cloud
       ? "YOUR ACCOUNT · LOCAL VOICE"
       : "LOCAL AI · LOCAL VOICE";
-    $("#model-short").textContent = (
-      $("#model").value || "Connect a model"
-    ).replace(/^gpt-6-luna$/, "GPT-6 Luna");
+    $("#model-short").textContent =
+      $("#model").selectedOptions[0]?.textContent && $("#model").value
+        ? $("#model").selectedOptions[0].textContent
+        : "Connect a model";
     $(".core-bottom span").textContent = cloud
       ? "CHATGPT INFERENCE"
       : "ON-DEVICE PROCESSING";
@@ -279,7 +330,7 @@ async function refresh({ quiet = false } = {}) {
 }
 function updateControls() {
   $("#memory-count").textContent =
-    String(Math.ceil(history.length / 2)).padStart(2, "0") + " / 39";
+    String(Math.ceil(history.length / 2)).padStart(2, "0");
   $("#send").disabled =
     busy ||
     !!recording ||
@@ -360,6 +411,7 @@ $("#view-toggle").addEventListener("click", () => {
 });
 $("#visual-context").addEventListener("click", () => {
   visualContext = !visualContext;
+  store.set("internet", visualContext ? null : "off");
   $("#visual-context").setAttribute("aria-pressed", String(visualContext));
   notice(
     visualContext
@@ -414,6 +466,7 @@ $("#sign-out").addEventListener("click", async () => {
     conversationId = null;
     disposePanels();
     $("#messages").replaceChildren();
+  views.length = 0;
     message("assistant", "Signed out. Your next session will start fresh.");
     await refresh({ quiet: true });
     notice(result.message);
@@ -461,14 +514,192 @@ function message(role, text) {
   el.className = `message ${role}`;
   const label = document.createElement("div");
   label.className = "message-label";
-  label.textContent = role === "user" ? "KENTA" : "JARVIS";
+  label.textContent = role === "user" ? (displayName() || "You").toUpperCase() : "JARVIS";
   const content = document.createElement("div");
   content.className = "message-content";
   content.textContent = text;
-  el.append(label, content);
+  const actions = document.createElement("div");
+  actions.className = "message-actions";
+  el.append(label, content, actions);
   $("#messages").append(el);
   scroll();
-  return { el, content, record };
+  const view = { el, content, actions, record };
+  views.push(view);
+  if (role === "user" && text) addUserActions(view);
+  return view;
+}
+function actionButton(text, title, onclick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "message-action";
+  b.textContent = text;
+  // Visible text is the accessible name; the title adds a tooltip.
+  b.title = title;
+  b.addEventListener("click", onclick);
+  return b;
+}
+function addUserActions(view) {
+  view.actions.replaceChildren(
+    actionButton("Copy", "Copy message", async (e) =>
+      flash(e.currentTarget, (await copyText(view.record?.text ?? view.content.textContent)) ? "Copied" : "Copy failed"),
+    ),
+    actionButton("Edit", "Edit and resend", () => editMessage(view)),
+  );
+}
+function addReplyActions(view, text) {
+  const listen = actionButton("▷ Listen", "Read this reply aloud", () => {
+    if (!busy && !recording) speak(text);
+  });
+  listen.classList.add("replay");
+  view.actions.replaceChildren(
+    actionButton("Copy", "Copy reply", async (e) =>
+      flash(e.currentTarget, (await copyText(text)) ? "Copied" : "Copy failed"),
+    ),
+    actionButton("↻ Regenerate", "Ask again for a new reply", () => regenerate(view)),
+    listen,
+  );
+}
+// The k-th user turn on screen is the k-th user message in model history.
+function userIndexBefore(record) {
+  const i = transcript.indexOf(record);
+  return i < 0 ? -1 : transcript.slice(0, i).filter((t) => t.role === "user").length;
+}
+function truncateFrom(record) {
+  const i = transcript.indexOf(record);
+  if (i < 0) return false;
+  const k = userIndexBefore(record);
+  let seen = 0,
+    cut = history.length;
+  for (let h = 0; h < history.length; h++)
+    if (history[h].role === "user" && seen++ === k) {
+      cut = h;
+      break;
+    }
+  history = history.slice(0, cut);
+  const removed = new Set(transcript.slice(i));
+  transcript = transcript.slice(0, i);
+  for (let v = views.length - 1; v >= 0; v--)
+    if (removed.has(views[v].record)) {
+      views[v].el.dispatchEvent(new Event("jarvis-dispose"));
+      for (const card of views[v].el.querySelectorAll(".map-card,.planner-card"))
+        card.dispatchEvent(new Event("jarvis-dispose"));
+      views[v].el.remove();
+      views.splice(v, 1);
+    }
+  return true;
+}
+function previousUser(record) {
+  const i = transcript.indexOf(record);
+  for (let j = i - 1; j >= 0; j--) if (transcript[j].role === "user") return transcript[j];
+  return null;
+}
+function blockedReason() {
+  if (busy || recording || recordStarting) return "Wait for the current reply to finish, or stop it first.";
+  if (!status.connected) return "Connect an AI model in Settings first.";
+  return "";
+}
+function regenerate(view) {
+  const reason = blockedReason();
+  if (reason) return notice(reason);
+  const user = previousUser(view.record);
+  if (!user) return;
+  const text = user.text;
+  truncateFrom(user);
+  send(text);
+}
+function editMessage(view) {
+  if (busy || recording) return notice("Wait for the current reply to finish, or stop it first.");
+  if (view.el.querySelector(".edit-box")) return;
+  const box = document.createElement("form");
+  box.className = "edit-box";
+  const area = document.createElement("textarea");
+  area.value = view.record?.text ?? view.content.textContent;
+  area.rows = Math.min(8, Math.max(2, area.value.split("\n").length));
+  area.setAttribute("aria-label", "Edit your message");
+  const save = document.createElement("button");
+  save.className = "planner-add";
+  save.textContent = "Send edited message";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "text-button";
+  cancel.textContent = "Cancel";
+  box.append(area, save, cancel);
+  view.content.hidden = true;
+  view.actions.hidden = true;
+  view.el.append(box);
+  area.focus();
+  const close = () => {
+    box.remove();
+    view.content.hidden = false;
+    view.actions.hidden = false;
+  };
+  cancel.onclick = close;
+  area.onkeydown = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      box.requestSubmit();
+    }
+  };
+  box.onsubmit = (e) => {
+    e.preventDefault();
+    const text = area.value.trim();
+    if (!text) return;
+    const reason = blockedReason();
+    if (reason) return notice(reason);
+    if (!truncateFrom(view.record)) return close();
+    send(text);
+  };
+}
+function showFailure(view, error, text, { canRetry = true } = {}) {
+  const info = explainError(error);
+  view.el.classList.add("failed");
+  const card = document.createElement("div");
+  card.className = "error-card";
+  card.setAttribute("role", "alert");
+  const title = document.createElement("strong");
+  title.textContent = info.title;
+  const body = document.createElement("p");
+  body.textContent = info.text;
+  card.append(title, body);
+  const row = document.createElement("div");
+  row.className = "error-actions";
+  const handlers = {
+    retry: () => retry(view, text),
+    reconnect: () => refresh().then(() => status.connected && notice("Reconnected.")),
+    signin: () => $("#settings").showModal(),
+    settings: () => $("#settings").showModal(),
+    models: () => $("#settings").showModal(),
+    newchat: () => $("#clear").click(),
+  };
+  if (info.action && handlers[info.action] && (info.action !== "retry" || canRetry))
+    row.append(actionButton(info.label, info.label, handlers[info.action]));
+  if (info.action !== "retry" && canRetry)
+    row.append(actionButton("Retry", "Send this message again", () => retry(view, text)));
+  if (info.detail) {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "Technical details";
+    const pre = document.createElement("code");
+    pre.textContent = info.detail;
+    details.append(summary, pre);
+    row.append(details);
+  }
+  card.append(row);
+  view.content.after(card);
+}
+function retry(view, text) {
+  const reason = blockedReason();
+  if (reason) return notice(reason);
+  const user = previousUser(view.record);
+  // When tools already ran (a note saved, for example) keep that record so the
+  // model knows; otherwise replace the failed exchange cleanly.
+  if (user && !view.record?.outcomes) truncateFrom(user);
+  send(text);
 }
 function revealVisual(reply) {
   followOutput = false;
@@ -483,7 +714,7 @@ function scroll() {
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = null;
     $("#memory-count").textContent =
-      String(Math.ceil(history.length / 2)).padStart(2, "0") + " / 39";
+      String(Math.ceil(history.length / 2)).padStart(2, "0");
     $("#message-count").textContent =
       $("#messages").querySelectorAll(".message").length;
     if (followOutput) $("#messages").scrollTop = $("#messages").scrollHeight;
@@ -660,10 +891,6 @@ function renderImages(images, reply) {
 }
 async function discoverTopic(topic, original) {
   if (busy || recording || recordStarting) return;
-  if (history.length >= 78) {
-    notice("Conversation is full. Start a new conversation to continue.");
-    return;
-  }
   stopSpeech();
   busy = true;
   controller = new AbortController();
@@ -863,17 +1090,12 @@ async function speak(text) {
     rest();
   }
 }
-async function send() {
-  const text = $("#prompt").value.trim();
+async function send(override) {
+  const typed = override === undefined;
+  const text = (typed ? $("#prompt").value : override).trim();
   if (!text || busy || recording || authWorking || status.auth?.pending) return;
   if (!status.connected) {
-    notice(
-      "Connect your intelligence account and select a model before sending.",
-    );
-    return;
-  }
-  if (history.length >= 78) {
-    notice("Conversation is full. Start a new conversation to continue.");
+    notice("Connect an AI model in Settings before sending. Your message is still in the box.");
     return;
   }
   conversationId = conversationId || crypto.randomUUID();
@@ -881,22 +1103,31 @@ async function send() {
   notice();
   busy = true;
   updateControls();
-  $("#prompt").value = "";
+  if (typed) {
+    $("#prompt").value = "";
+    store.set(draftKey(), null);
+  }
   history.push({ role: "user", content: text });
   message("user", text);
   const reply = message("assistant", "");
+  reply.el.classList.add("pending");
+  followOutput = true;
   controller = new AbortController();
   let output = "",
     complete = false,
-    toolContext = "";
+    toolContext = "",
+    streamError = null;
   state("thinking");
   log(`Prompt sent to ${$("#model").value}`);
+  // Only the tail is sent; the server selects what fits the model's budget.
+  let sent = history.slice(-MAX_SENT_MESSAGES);
+  while (sent.length > 1 && sent[0].role !== "user") sent = sent.slice(1);
   try {
     const response = await apiFetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        messages: history,
+        messages: sent,
         conversationId,
         expectedAccount: activeAccount || undefined,
         model: $("#model").value,
@@ -907,7 +1138,13 @@ async function send() {
       }),
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error((await response.json()).error);
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw Object.assign(new Error(data.error || `Request failed (${response.status})`), {
+        code: data.code,
+        status: response.status,
+      });
+    }
     const reader = response.body.getReader(),
       decoder = new TextDecoder();
     let pending = "";
@@ -920,12 +1157,24 @@ async function send() {
         const line = pending.slice(0, i);
         pending = pending.slice(i + 1);
         if (!line.trim()) continue;
-        const event = JSON.parse(line);
+        let event;
+        try {
+          event = JSON.parse(line);
+        } catch {
+          continue;
+        }
         if (event.type === "run") {
           reply.record.runId = event.id;
           log("Request " + event.id.slice(0, 8) + " started");
         }
-        if (event.type === "error") throw new Error(event.error);
+        if (event.type === "error") {
+          streamError = Object.assign(new Error(event.error), {
+            code: event.code,
+            status: event.status,
+            requestId: event.requestId,
+          });
+          throw streamError;
+        }
         if (
           [
             "images",
@@ -954,10 +1203,12 @@ async function send() {
         }
         if (event.type === "token") {
           output += event.content;
+          reply.el.classList.remove("pending");
           if (!reply.frame)
             reply.frame = requestAnimationFrame(() => {
               reply.frame = null;
-              if (!reply.hasGallery) renderMessage(reply.content, output);
+              if (!reply.hasGallery)
+                renderMessage(reply.content, output, { final: false });
               scroll();
             });
         }
@@ -967,40 +1218,32 @@ async function send() {
         }
       }
     }
-    if (!complete) throw new Error("Response was interrupted. Please retry.");
+    if (!complete)
+      throw Object.assign(new Error("Response was interrupted."), { code: "interrupted" });
     if (!output.trim())
-      throw new Error(
-        "The model returned no text. Try another prompt or model.",
-      );
+      throw Object.assign(new Error("The model returned no text."), { code: "empty_reply" });
     if (reply.frame) cancelAnimationFrame(reply.frame);
     reply.frame = null;
+    reply.el.classList.remove("pending");
     if (!reply.hasGallery) renderMessage(reply.content, output);
     reply.record.text = output;
     history.push({
       role: "assistant",
       content:
         output +
-        (toolContext ? "\n\n[Tool outcomes: " + toolContext + "]" : ""),
+        (toolContext ? "\n\n[Tool outcomes: " + toolContext.slice(0, 4000) + "]" : ""),
     });
+    addReplyActions(reply, output);
     saveConversation();
     log("Response complete");
-    const listen = document.createElement("button");
-    listen.className = "replay";
-    listen.textContent = "▷ Listen";
-    listen.addEventListener("click", () => {
-      if (!busy && !recording) speak(output);
-    });
-    reply.el.append(listen);
   } catch (e) {
     if (reply.frame) cancelAnimationFrame(reply.frame);
     reply.frame = null;
+    reply.el.classList.remove("pending");
     complete = false;
-    reply.el.classList.add("failed");
-    const failure =
-      (output ? output + "\n\n" : "") +
-      (e.name === "AbortError" ? "Response stopped." : e.message);
-    reply.record.text = failure;
-    reply.content.textContent = failure;
+    const stopped = e.name === "AbortError";
+    if (output) renderMessage(reply.content, output);
+    else reply.content.textContent = "";
     const outcomes = (reply.record.events || [])
       .filter((e) => e.type === "tool" && e.status !== "running")
       .map(
@@ -1010,19 +1253,24 @@ async function send() {
           (e.status === "complete" ? e.outcome || "confirmed" : "failed"),
       )
       .join("; ");
-    history.push({
-      role: "assistant",
-      content:
-        failure +
-        (outcomes
-          ? "\n[Tool outcomes before interruption: " + outcomes + "]"
-          : ""),
-    });
+    const info = explainError(e);
+    reply.record.text = output;
+    reply.record.failed = { title: info.title, text: info.text, code: e.code || (stopped ? "stopped" : ""), status: e.status || 0 };
+    if (outcomes) reply.record.outcomes = outcomes;
+    // A partial answer or completed tool work is real context; a bare failure is
+    // not, so it stays out of the model history and Retry replaces it cleanly.
+    if (output || outcomes)
+      history.push({
+        role: "assistant",
+        content:
+          (output || "(reply failed)") +
+          (outcomes ? "\n[Tool outcomes before interruption: " + outcomes.slice(0, 4000) + "]" : ""),
+      });
+    showFailure(reply, e, text);
     saveConversation();
     if (liveMode) endLive();
-    log(e.name === "AbortError" ? "Response stopped" : "Response failed");
-    notice("Your prompt is back in the composer so you can retry.");
-    $("#prompt").value = text;
+    log(stopped ? "Response stopped" : "Response failed");
+    if (!stopped) notice(info.title + ". Use Retry below to try again.");
   } finally {
     busy = false;
     controller = null;
@@ -1057,9 +1305,13 @@ $("#clear").addEventListener("click", () => {
   conversationId = null;
   disposePanels();
   $("#messages").replaceChildren();
+  views.length = 0;
   document.body.dataset.conversation = "false";
   $("#hero-welcome").replaceChildren(welcomeTemplate.cloneNode(true));
   $("#prompt").value = "";
+  document.title = "JARVIS";
+  restoreDraft();
+  applyName();
   notice();
   rest();
   log("New conversation started");
@@ -1094,7 +1346,7 @@ $("#test-voice").addEventListener("click", () => {
   }
   if (!busy && !recording)
     speak(
-      "Good evening, Kenta. Your assistant is ready. What shall we work on?",
+      `Hello${displayName() ? ", " + displayName() : ""}. Your assistant is ready. What shall we work on?`,
     );
 });
 $("#auto-speak").addEventListener("change", () => {
@@ -1281,7 +1533,52 @@ $("#mic").addEventListener("click", async () => {
     updateControls();
   }
 });
+const typing = (t) =>
+  t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 window.addEventListener("keydown", (e) => {
+  const mod = e.metaKey || e.ctrlKey;
+  const dialogOpen = document.querySelector("dialog[open]");
+  if (mod && e.shiftKey && e.key.toLowerCase() === "o" && !dialogOpen) {
+    e.preventDefault();
+    if (!$("#clear").disabled) $("#clear").click();
+    return;
+  }
+  if (mod && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    workspaceUI.open("chats");
+    return;
+  }
+  if (mod && e.key === ",") {
+    e.preventDefault();
+    $("#settings").showModal();
+    return;
+  }
+  if (mod && e.shiftKey && e.key.toLowerCase() === "c" && !dialogOpen) {
+    const last = [...transcript].reverse().find((t) => t.role === "assistant" && t.text && !t.failed);
+    if (last) {
+      e.preventDefault();
+      copyText(last.text).then((ok) => notice(ok ? "Last reply copied." : "Copy failed."));
+    }
+    return;
+  }
+  if (e.key === "/" && !typing(e.target) && !dialogOpen) {
+    e.preventDefault();
+    $("#prompt").focus();
+    return;
+  }
+  if (
+    e.key === "ArrowUp" &&
+    e.target === $("#prompt") &&
+    !$("#prompt").value &&
+    !busy
+  ) {
+    const last = [...views].reverse().find((v) => v.record?.role === "user");
+    if (last) {
+      e.preventDefault();
+      editMessage(last);
+    }
+    return;
+  }
   if (e.key === "Escape") {
     if (liveMode) endLive();
     controller?.abort();
@@ -1301,10 +1598,46 @@ window.addEventListener("pagehide", () => {
 if (new URLSearchParams(location.search).has("signin")) {
   window.history.replaceState(null, "", "/");
 }
+$("#model").addEventListener("change", () => {
+  store.set(modelKey(), $("#model").value);
+  $("#model-short").textContent = $("#model").selectedOptions[0]?.textContent || "Connect a model";
+});
+let draftTimer = null;
+$("#prompt").addEventListener("input", () => {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => store.set(draftKey(), $("#prompt").value), 300);
+});
+function restoreDraft() {
+  const draft = store.get(draftKey());
+  if (draft && !$("#prompt").value) $("#prompt").value = draft;
+  updateControls();
+}
+visualContext = store.get("internet") !== "off";
+$("#visual-context").setAttribute("aria-pressed", String(visualContext));
+// Jump-to-latest appears when the user scrolls up during a reply.
+const jump = document.createElement("button");
+jump.type = "button";
+jump.className = "jump-latest";
+jump.textContent = "↓ Latest";
+jump.hidden = true;
+jump.setAttribute("aria-label", "Scroll to the latest message");
+jump.addEventListener("click", () => {
+  followOutput = true;
+  jump.hidden = true;
+  $("#messages").scrollTo({ top: $("#messages").scrollHeight, behavior: "smooth" });
+});
+$(".compose-area").prepend(jump);
+$("#messages").addEventListener("scroll", () => {
+  const m = $("#messages");
+  jump.hidden = m.scrollHeight - m.scrollTop - m.clientHeight < 140;
+});
 workspaceUI = initWorkspace({
   api: apiFetch,
   getAccount: () => activeAccount,
   onResume: restoreConversation,
+  onRename: (id, title) => {
+    if (id === conversationId) document.title = title + " · JARVIS";
+  },
   onDelete: (id) => {
     if (id === conversationId) $("#clear").click();
   },
@@ -1312,7 +1645,15 @@ workspaceUI = initWorkspace({
 log("Workspace initialised");
 refresh().then(async () => {
   try {
-    await workspaceUI.refresh();
+    const ws = await workspaceUI.refresh();
+    applyName();
+    for (const n of ws.notices || [])
+      if (n.type === "recovered") {
+        notice(
+          `Your saved workspace file was damaged, so JARVIS started a clean one. The damaged copy was kept as ${n.file}.`,
+        );
+        workspaceUI.action({ action: "dismissNotice", id: n.id }).catch(() => {});
+      }
   } catch (e) {
     notice(e.message);
   }
@@ -1346,6 +1687,7 @@ refresh().then(async () => {
   } catch (e) {
     notice("Your saved conversation could not be restored: " + e.message);
   }
+  restoreDraft();
 });
 
 function applyPanelEvent(event, reply) {
@@ -1468,9 +1810,9 @@ async function saveConversation() {
     savedAccount = activeAccount;
   const chat = {
     id: conversationId,
-    title: transcript.find((t) => t.role === "user")?.text || "Conversation",
-    history,
-    turns: transcript,
+    title: autoTitle(transcript.find((t) => t.role === "user")?.text),
+    history: history.slice(-1000),
+    turns: transcript.slice(-1000),
   };
   try {
     await workspaceUI.action({ action: "saveChat", chat });
@@ -1491,6 +1833,7 @@ async function restoreConversation(chat) {
   stopSpeech();
   disposePanels();
   $("#messages").replaceChildren();
+  views.length = 0;
   history = chat.history;
   conversationId = chat.id;
   transcript = chat.turns;
@@ -1501,16 +1844,14 @@ async function restoreConversation(chat) {
       reply.record = turn;
       if (turn.role === "assistant") {
         for (const event of turn.events || []) applyPanelEvent(event, reply);
-        if (!reply.hasGallery) renderMessage(reply.content, turn.text);
-        if (turn.text) {
-          const listen = document.createElement("button");
-          listen.className = "replay";
-          listen.textContent = "▷ Listen";
-          listen.onclick = () => {
-            if (!busy && !recording) speak(turn.text);
-          };
-          reply.el.append(listen);
-        }
+        // Older saves stored the failure text as the reply itself.
+        if (!reply.hasGallery && turn.text) renderMessage(reply.content, turn.text);
+        if (turn.failed) {
+          const user = previousUser(turn);
+          showFailure(reply, { message: turn.failed.text, code: turn.failed.code, status: turn.failed.status }, user?.text || "", {
+            canRetry: Boolean(user),
+          });
+        } else if (turn.text) addReplyActions(reply, turn.text);
       }
     }
   } finally {

@@ -14,3 +14,4 @@ node_modules/
 dist/
 work/
 outputs/
+test/e2e/output/

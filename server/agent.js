@@ -163,12 +163,17 @@ async function executeAgent({
       JSON.stringify(input).length,
     );
     onMetrics(metrics);
+    let streamed = "";
     const turn = await provider.agentTurn(
       input,
       model,
       tools,
       signal,
       instructions,
+      (delta) => {
+        streamed += delta;
+        emit({ type: "token", content: delta });
+      },
     );
     if (
       !turn ||
@@ -181,8 +186,13 @@ async function executeAgent({
       );
     if (!turn.calls.length) {
       if (!turn.text.trim())
-        throw new Error("The AI returned no answer. Please retry.");
-      emit({ type: "token", content: turn.text });
+        throw Object.assign(new Error("The AI returned no answer. Please retry."), {
+          code: "empty_reply",
+        });
+      // Providers that stream have already sent the text; send any remainder.
+      if (!streamed) emit({ type: "token", content: turn.text });
+      else if (turn.text.startsWith(streamed) && turn.text.length > streamed.length)
+        emit({ type: "token", content: turn.text.slice(streamed.length) });
       emit({
         type: "done",
         trace,
@@ -190,6 +200,8 @@ async function executeAgent({
       });
       return;
     }
+    // Text spoken before a tool call stays visible; separate it from what follows.
+    if (streamed.trim()) emit({ type: "token", content: "\n\n" });
     input.push(...turn.output);
     for (const call of turn.calls) {
       signal?.throwIfAborted();

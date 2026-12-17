@@ -13,7 +13,7 @@ export class OllamaProvider {
     if (!response.ok) throw new Error("Ollama model list unavailable");
     return (await response.json()).models.map((m) => m.name);
   }
-  async agentTurn(input, model, tools, signal, instructions) {
+  async agentTurn(input, model, tools, signal, instructions, onText) {
     const messages = [{ role: "system", content: instructions }];
     for (const item of input) {
       if (item.role) messages.push({ role: item.role, content: item.content });
@@ -47,20 +47,60 @@ export class OllamaProvider {
           type: "function",
           function: { name, description, parameters },
         })),
-        stream: false,
+        stream: true,
       }),
       signal,
     });
-    if (!r.ok)
-      throw new Error(
-        `Ollama tool request failed (${r.status}). Choose a model with tool support.`,
+    if (!r.ok) {
+      const detail = (await r.text().catch(() => "")).slice(0, 300);
+      throw Object.assign(
+        new Error(
+          r.status === 404
+            ? `The Ollama model "${model || this.model}" is not installed. Choose another model or download it with Ollama.`
+            : `Ollama request failed (${r.status}). ${/tool/i.test(detail) ? "This model does not support tools; choose another model." : detail}`,
+        ),
+        { code: r.status === 404 ? "model_not_found" : "ollama_failed", status: r.status },
       );
-    const data = await r.json();
-    if (data.error) throw new Error(data.error);
+    }
+    // Streamed NDJSON: text arrives in pieces; tool calls arrive in a chunk.
+    const data = { message: { content: "", tool_calls: [] } };
+    const decoder = new TextDecoder();
+    let pending = "",
+      finished = false;
+    const take = (line) => {
+      const item = JSON.parse(line);
+      if (item.error) throw new Error(item.error);
+      const piece = item.message?.content || "";
+      if (piece) {
+        data.message.content += piece;
+        onText?.(piece);
+      }
+      if (item.message?.tool_calls?.length)
+        data.message.tool_calls.push(...item.message.tool_calls);
+      if (item.done) finished = true;
+    };
+    for await (const chunk of r.body) {
+      pending += decoder.decode(chunk, { stream: true });
+      let end;
+      while ((end = pending.indexOf("\n")) >= 0) {
+        const line = pending.slice(0, end).trim();
+        pending = pending.slice(end + 1);
+        if (line) take(line);
+      }
+    }
+    pending += decoder.decode();
+    if (pending.trim()) take(pending.trim());
+    if (!finished)
+      throw Object.assign(new Error("Ollama stopped before finishing the reply."), {
+        code: "interrupted",
+      });
     const calls = (data.message?.tool_calls || []).map((t, i) => ({
       type: "function_call",
       name: t.function.name,
-      arguments: JSON.stringify(t.function.arguments),
+      arguments:
+        typeof t.function.arguments === "string"
+          ? t.function.arguments
+          : JSON.stringify(t.function.arguments ?? {}),
       call_id: "local_" + Date.now() + "_" + i,
     }));
     const output = [...calls];

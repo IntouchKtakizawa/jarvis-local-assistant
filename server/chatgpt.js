@@ -103,7 +103,7 @@ export class ChatGPTProvider {
       .filter((m) => m.visibility === "list" && typeof m.slug === "string")
       .map((m) => ({ id: m.slug, name: m.display_name || m.slug }));
   }
-  async agentTurn(input, model, tools, signal, instructions) {
+  async agentTurn(input, model, tools, signal, instructions, onText) {
     const response = await this.request("/responses", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -133,8 +133,10 @@ export class ChatGPTProvider {
       output = [],
       items = [];
     for await (const event of events(response.body)) {
-      if (event.type === "response.output_text.delta")
-        text += event.delta || "";
+      if (event.type === "response.output_text.delta" && event.delta) {
+        text += event.delta;
+        onText?.(event.delta);
+      }
       if (event.type === "response.output_item.done" && event.item)
         items.push(event.item);
       if (event.type === "response.completed") {

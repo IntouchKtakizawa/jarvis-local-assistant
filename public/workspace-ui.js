@@ -4,7 +4,43 @@ const el = (tag, cls, text) => {
   if (text !== undefined) e.textContent = text;
   return e;
 };
-export function initWorkspace({ api, onResume, onDelete, getAccount }) {
+// Destructive actions take two clicks: the first arms the button for 4 s.
+function confirmButton(label, confirmLabel, fn) {
+  const button = el("button", "text-button", label);
+  let armed = null;
+  button.onclick = () => {
+    if (armed) {
+      clearTimeout(armed);
+      armed = null;
+      button.textContent = label;
+      button.classList.remove("danger-armed");
+      return fn();
+    }
+    button.textContent = confirmLabel;
+    button.classList.add("danger-armed");
+    armed = setTimeout(() => {
+      armed = null;
+      button.textContent = label;
+      button.classList.remove("danger-armed");
+    }, 4000);
+  };
+  return button;
+}
+function searchBox(placeholder, value, oninput) {
+  const input = el("input", "workspace-search");
+  input.type = "search";
+  input.placeholder = placeholder;
+  input.value = value;
+  input.setAttribute("aria-label", placeholder);
+  input.oninput = () => oninput(input.value);
+  return input;
+}
+const matches = (text, q) =>
+  !q || text.toLowerCase().includes(q.trim().toLowerCase());
+export function initWorkspace({ api, onResume, onDelete, onRename, getAccount }) {
+  const filters = { chats: "", memory: "", notes: "" };
+  let chatResults = null,
+    searchTimer = null;
   let state = {
       addons: [],
       memory: [],
@@ -23,6 +59,10 @@ export function initWorkspace({ api, onResume, onDelete, getAccount }) {
   const tabs = dialog.querySelector(".workbench-tabs"),
     body = dialog.querySelector(".workbench-body"),
     feedback = dialog.querySelector(".workbench-feedback");
+  const offline = (e) =>
+    e instanceof TypeError
+      ? new Error("JARVIS couldn’t reach its local service. If you closed the JARVIS window, start it again, then retry.")
+      : e;
   async function action(data) {
     const r = await api("/api/workspace", {
       method: "POST",
@@ -49,14 +89,69 @@ export function initWorkspace({ api, onResume, onDelete, getAccount }) {
       await fn();
       await refresh();
     } catch (e) {
-      feedback.textContent = e.message;
+      feedback.textContent = offline(e).message;
     }
   }
   function open(next = "addons") {
     tab = next;
     if (!dialog.open) dialog.showModal();
     draw();
-    refresh().catch((e) => (feedback.textContent = e.message));
+    refresh().catch((e) => (feedback.textContent = offline(e).message));
+  }
+  function chatRow(c) {
+    const row = el("article", "workspace-row"),
+      copy = el("div");
+    const title = el("strong", "", c.title);
+    copy.append(title, el("small", "", new Date(c.updatedAt).toLocaleString()));
+    if (c.snippet) copy.append(el("p", "search-snippet", "…" + c.snippet + "…"));
+    const resume = el("button", "planner-add", "Open"),
+      rename = el("button", "text-button", "Rename"),
+      remove = confirmButton("Delete", "Confirm delete", () =>
+        run(async () => {
+          await action({ action: "deleteChat", id: c.id });
+          chatResults = chatResults?.filter((x) => x.id !== c.id) ?? null;
+          onDelete(c.id);
+        }),
+      );
+    resume.onclick = () =>
+      run(async () => {
+        const chat = await action({ action: "getChat", id: c.id });
+        if (!chat) throw new Error("That conversation no longer exists.");
+        await onResume(chat);
+        dialog.close();
+      });
+    rename.onclick = () => {
+      const input = el("input", "inline-edit");
+      input.value = c.title;
+      input.maxLength = 90;
+      input.setAttribute("aria-label", "Conversation name");
+      title.replaceWith(input);
+      input.focus();
+      input.select();
+      let done = false;
+      const finish = (save) => {
+        if (done) return;
+        done = true;
+        const next = input.value.trim();
+        if (!save || !next || next === c.title) return input.replaceWith(title);
+        run(async () => {
+          await action({ action: "renameChat", id: c.id, title: next });
+          c.title = next;
+          onRename?.(c.id, next);
+        });
+      };
+      input.onkeydown = (e) => {
+        if (e.key === "Enter") finish(true);
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          finish(false);
+        }
+      };
+      input.onblur = () => finish(true);
+    };
+    row.append(copy, resume, rename, remove);
+    return row;
   }
   function draw() {
     tabs.replaceChildren();
@@ -187,42 +282,50 @@ export function initWorkspace({ api, onResume, onDelete, getAccount }) {
         el(
           "p",
           "workbench-intro",
-          "Conversations save on this Mac. Resume one to restore its messages and visual panels. Up to 30 conversations are retained.",
+          "Conversations save automatically on this computer. The 40 most recent stay in the quick list; older ones move to an archive that stays searchable. Nothing is deleted unless you delete it.",
         ),
       );
-      if (!state.chats.length)
-        body.append(
-          el(
-            "div",
-            "workbench-empty",
-            "Your conversations will appear here after the first reply.",
-          ),
-        );
-      for (const c of state.chats) {
-        const row = el("article", "workspace-row"),
-          copy = el("div");
-        copy.append(
-          el("strong", "", c.title),
-          el("small", "", new Date(c.updatedAt).toLocaleString()),
-        );
-        const resume = el("button", "planner-add", "Resume"),
-          remove = el("button", "text-button", "Delete");
-        resume.onclick = () =>
-          run(async () => {
-            const chat = await action({ action: "getChat", id: c.id });
-            if (chat) {
-              await onResume(chat);
-              dialog.close();
+      const search = searchBox(
+        "Search conversations and messages",
+        filters.chats,
+        (q) => {
+          filters.chats = q;
+          clearTimeout(searchTimer);
+          if (!q.trim()) {
+            chatResults = null;
+            drawChatList();
+            return;
+          }
+          searchTimer = setTimeout(async () => {
+            try {
+              chatResults = await action({ action: "searchChats", query: q });
+            } catch (e) {
+              feedback.textContent = e.message;
+              chatResults = [];
             }
-          });
-        remove.onclick = () =>
-          run(async () => {
-            await action({ action: "deleteChat", id: c.id });
-            onDelete(c.id);
-          });
-        row.append(copy, resume, remove);
-        body.append(row);
-      }
+            drawChatList();
+          }, 200);
+        },
+      );
+      const list = el("div", "workspace-list");
+      body.append(search, list);
+      const drawChatList = () => {
+        list.replaceChildren();
+        const rows = chatResults ?? state.chats;
+        if (!rows.length)
+          list.append(
+            el(
+              "div",
+              "workbench-empty",
+              chatResults
+                ? "No conversations match that search."
+                : "Your conversations will appear here after the first reply.",
+            ),
+          );
+        for (const c of rows) list.append(chatRow(c));
+      };
+      drawChatList();
+      queueMicrotask(() => document.activeElement === document.body && search.focus());
     }
     if (tab === "memory") {
       body.append(
@@ -245,17 +348,45 @@ export function initWorkspace({ api, onResume, onDelete, getAccount }) {
         run(() => action({ action: "remember", text: input.value }));
       };
       body.append(form);
-      for (const m of state.memory) {
+      if (state.memory.length > 4)
+        body.append(
+          searchBox("Search memories", filters.memory, (q) => {
+            filters.memory = q;
+            draw();
+            body.querySelector(".workspace-search")?.focus();
+          }),
+        );
+      const shown = state.memory.filter((m) => matches(m.text, filters.memory));
+      for (const m of shown) {
         const row = el("article", "workspace-row");
-        row.append(el("p", "", m.text));
-        const remove = el("button", "text-button", "Forget");
-        remove.onclick = () =>
-          run(() => action({ action: "forget", id: m.id }));
-        row.append(remove);
+        const text = el("p", "", m.text);
+        const edit = el("button", "text-button", "Edit");
+        edit.onclick = () => {
+          const area = el("textarea", "inline-edit");
+          area.value = m.text;
+          area.maxLength = 1000;
+          area.rows = 2;
+          area.setAttribute("aria-label", "Edit memory");
+          const save = el("button", "planner-add", "Save");
+          save.onclick = () =>
+            run(() => action({ action: "updateMemory", id: m.id, text: area.value }));
+          text.replaceWith(area);
+          edit.replaceWith(save);
+          area.focus();
+        };
+        row.append(
+          text,
+          edit,
+          confirmButton("Forget", "Confirm forget", () =>
+            run(() => action({ action: "forget", id: m.id })),
+          ),
+        );
         body.append(row);
       }
       if (!state.memory.length)
         body.append(el("div", "workbench-empty", "No saved facts yet."));
+      else if (!shown.length)
+        body.append(el("div", "workbench-empty", "No memories match that search."));
     }
     if (tab === "projects") {
       body.append(
@@ -294,14 +425,14 @@ export function initWorkspace({ api, onResume, onDelete, getAccount }) {
       for (const p of state.projects || []) {
         const row = el("article", "workspace-note"),
           edit = el("button", "text-button", "Edit"),
-          remove = el("button", "text-button", "Delete");
+          remove = confirmButton("Delete", "Confirm delete", () =>
+            run(() => action({ action: "deleteProject", id: p.id })),
+          );
         edit.onclick = () => {
           name.value = p.name;
           context.value = p.context;
           name.focus();
         };
-        remove.onclick = () =>
-          run(() => action({ action: "deleteProject", id: p.id }));
         const actions = el("div", "project-actions");
         actions.append(edit, remove);
         row.append(el("h3", "", p.name), el("p", "", p.context), actions);
@@ -392,27 +523,51 @@ export function initWorkspace({ api, onResume, onDelete, getAccount }) {
       content.maxLength = 20000;
       content.setAttribute("aria-label", "Note body");
       form.append(title, content, save);
+      body.append(form);
+      let editing = null;
+      save.textContent = "Save note";
       form.onsubmit = (e) => {
         e.preventDefault();
-        run(() =>
-          action({
-            action: "saveNote",
-            title: title.value,
-            content: content.value,
+        run(async () => {
+          await action(
+            editing
+              ? { action: "updateNote", id: editing, title: title.value, content: content.value }
+              : { action: "saveNote", title: title.value, content: content.value },
+          );
+          editing = null;
+        });
+      };
+      if (state.notes.length > 4)
+        body.append(
+          searchBox("Search notes", filters.notes, (q) => {
+            filters.notes = q;
+            draw();
+            body.querySelector(".workspace-search")?.focus();
           }),
         );
-      };
-      body.append(form);
-      for (const n of state.notes) {
+      const shownNotes = state.notes.filter((n) =>
+        matches(n.title + "\n" + n.content, filters.notes),
+      );
+      for (const n of shownNotes) {
         const row = el("article", "workspace-note"),
           head = el("div", "addon-heading"),
-          remove = el("button", "text-button", "Delete");
-        head.append(el("h3", "", n.title), remove);
-        remove.onclick = () =>
-          run(() => action({ action: "deleteNote", id: n.id }));
+          edit = el("button", "text-button", "Edit"),
+          remove = confirmButton("Delete", "Confirm delete", () =>
+            run(() => action({ action: "deleteNote", id: n.id })),
+          );
+        edit.onclick = () => {
+          editing = n.id;
+          title.value = n.title;
+          content.value = n.content;
+          save.textContent = "Update note";
+          title.focus();
+        };
+        head.append(el("h3", "", n.title), edit, remove);
         row.append(head, el("p", "", n.content));
         body.append(row);
       }
+      if (state.notes.length && !shownNotes.length)
+        body.append(el("div", "workbench-empty", "No notes match that search."));
     }
   }
   return {

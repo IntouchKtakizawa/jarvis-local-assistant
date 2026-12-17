@@ -1,5 +1,6 @@
 import { marked } from "/vendor/marked.js";
 import DOMPurify from "/vendor/purify.js";
+import { enhanceCodeBlocks } from "./chat-tools.js";
 marked.use({
   gfm: true,
   breaks: true,
@@ -14,7 +15,7 @@ const imageHosts = new Set([
   "thumb.wikimedia.org",
   "commons.wikimedia.org",
 ]);
-export function renderMessage(container, text) {
+export function renderMessage(container, text, { final = true } = {}) {
   const clean = DOMPurify.sanitize(marked.parse(text), {
     USE_PROFILES: { html: true },
     FORBID_TAGS: [
@@ -75,6 +76,7 @@ export function renderMessage(container, text) {
     table.replaceWith(wrap);
     wrap.append(table);
   }
+  if (final) enhanceCodeBlocks(template.content);
   container.classList.add("rendered-answer");
   container.replaceChildren(template.content);
 }

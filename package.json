@@ -10,12 +10,16 @@
     "app": "node scripts/launch.js",
     "start": "node --env-file-if-exists=.env server/index.js",
     "test": "node --test test/*.test.js",
-    "build:pages": "node scripts/build-pages.js"
+    "build:pages": "node scripts/build-pages.js",
+    "test:e2e": "node test/e2e/e2e.mjs"
   },
   "dependencies": {
     "dompurify": "^3.4.17",
     "jose": "^6.2.14",
     "leaflet": "^1.9.4",
     "marked": "^17.0.6"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.0"
   }
 }

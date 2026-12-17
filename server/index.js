@@ -10,6 +10,7 @@ import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
 import { OllamaProvider } from "./ollama.js";
 import { ChatGPTAuth, AuthError } from "./auth.js";
 import { lockRuntime } from "./runtime-lock.js";
@@ -30,7 +31,11 @@ function localURL(value) {
     throw new Error("Voice and Ollama URLs must be local HTTP addresses");
   return u.origin;
 }
-const authDir = fileURLToPath(new URL("../.local/auth/", import.meta.url));
+// All private data lives under one folder (default: .local beside the app).
+const dataDir = process.env.JARVIS_DATA_DIR
+  ? resolve(process.env.JARVIS_DATA_DIR)
+  : fileURLToPath(new URL("../.local/", import.meta.url));
+const authDir = join(dataDir, "auth") + "/";
 await lockRuntime(authDir);
 const auth = new ChatGPTAuth({ dir: authDir, origin });
 await auth.ready;
@@ -46,7 +51,7 @@ const webProvider = new WebProvider();
 const weatherProvider = new WeatherProvider();
 const mapProvider = new MapProvider();
 const bridge = new BrowserBridge(
-  fileURLToPath(new URL("../.local/bridge/", import.meta.url)),
+  join(dataDir, "bridge") + "/",
   {
     origins: (
       process.env.JARVIS_WEB_ORIGINS || "https://intouchktakizawa.github.io"
@@ -57,7 +62,7 @@ const bridge = new BrowserBridge(
   },
 );
 const workspace = new Workspace(
-  fileURLToPath(new URL("../.local/workspace/", import.meta.url)),
+  join(dataDir, "workspace") + "/",
 );
 async function workspaceAccount() {
   return providerName === "ollama"
@@ -83,6 +88,7 @@ const files = {
   "/futuristic.css": ["futuristic.css", "text/css"],
   "/workspace-ui.js": ["workspace-ui.js", "text/javascript"],
   "/connection.js": ["connection.js", "text/javascript"],
+  "/chat-tools.js": ["chat-tools.js", "text/javascript"],
 };
 const vendors = {
   "/vendor/leaflet.js": ["leaflet/dist/leaflet.js", "text/javascript"],
@@ -520,7 +526,7 @@ export const server = http.createServer(async (req, res) => {
   }
 });
 server.listen(port, "127.0.0.1", () =>
-  console.log(`Kenta's JARVIS → ${origin} (${providerName})`),
+  console.log(`JARVIS → ${origin} (${providerName})`),
 );
 
 for (const signal of ["SIGTERM", "SIGINT"])
