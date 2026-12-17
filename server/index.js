@@ -17,6 +17,7 @@ import { ChatGPTProvider } from "./chatgpt.js";
 import { speak, transcribe, ttsProvider, voiceStatus } from "./voice.js";
 const port = Number(process.env.PORT || 3210),
   origin = `http://127.0.0.1:${port}`;
+const MAX_REQUEST_MESSAGES = 400;
 const providerName = process.env.AI_PROVIDER || "chatgpt";
 if (!["chatgpt", "ollama"].includes(providerName))
   throw new Error("AI_PROVIDER must be chatgpt or ollama");
@@ -315,7 +316,7 @@ export const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && path === "/api/workspace")
       return json(res, 200, await workspace.overview(await workspaceAccount()));
     if (req.method === "POST" && path === "/api/workspace") {
-      const data = JSON.parse(await body(req, 1600000));
+      const data = JSON.parse(await body(req, 6500000));
       const account = await workspaceAccount();
       if (data.expectedAccount && data.expectedAccount !== account)
         throw new AuthError(
@@ -368,21 +369,35 @@ export const server = http.createServer(async (req, res) => {
           "auth_busy",
           409,
         );
-      const data = JSON.parse(await body(req));
+      const data = JSON.parse(await body(req, 4000000));
       if (
         !Array.isArray(data.messages) ||
         !data.messages.length ||
-        data.messages.length > 80 ||
+        data.messages.length > MAX_REQUEST_MESSAGES ||
         data.messages.some(
           (m) =>
             !m ||
             !["user", "assistant"].includes(m.role) ||
-            typeof m.content !== "string" ||
-            m.content.length > 32000,
+            typeof m.content !== "string",
         ) ||
         data.messages.at(-1).role !== "user"
       )
-        return json(res, 400, { error: "Invalid conversation" });
+        return json(res, 400, {
+          error: "This conversation could not be read. Start a new conversation.",
+          code: "invalid_conversation",
+        });
+      if (data.messages.at(-1).content.length > 32000)
+        return json(res, 400, {
+          error: "Your message is too long. Keep it under 32,000 characters or attach it as a note.",
+          code: "message_too_long",
+        });
+      // Long earlier replies are shortened for the model instead of rejecting
+      // the whole conversation; the saved transcript keeps the full text.
+      data.messages = data.messages.map((m) =>
+        m.content.length > 32000
+          ? { role: m.role, content: m.content.slice(0, 31900) + "\n[…shortened]" }
+          : { role: m.role, content: m.content },
+      );
       if (
         typeof data.model !== "string" ||
         !data.model ||

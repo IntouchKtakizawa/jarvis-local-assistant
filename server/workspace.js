@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { publicURL } from "./web.js";
 export const BUILTINS = [
@@ -85,6 +85,32 @@ export const BUILTINS = [
     network: false,
   },
 ];
+// Recent conversations stay in the main file; older ones move to an archive
+// file so they remain searchable and restorable without being deleted.
+export const RECENT_CHATS = 40;
+export const MAX_CHAT_MESSAGES = 1000;
+const MAX_CHAT_BYTES = 6_000_000;
+const PREFERENCE_CHOICES = {
+  length: ["short", "balanced", "detailed"],
+  style: ["friendly", "professional", "concise", "playful"],
+};
+export function validatePreferences(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Preferences must be an object.");
+  const text = (v, max) =>
+    typeof v === "string" ? v.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, max) : "";
+  const result = {
+    name: text(value.name, 40),
+    length: PREFERENCE_CHOICES.length.includes(value.length)
+      ? value.length
+      : "balanced",
+    style: PREFERENCE_CHOICES.style.includes(value.style)
+      ? value.style
+      : "friendly",
+    language: text(value.language, 40),
+  };
+  return result;
+}
 const fresh = () => ({
   version: 1,
   enabled: Object.fromEntries(BUILTINS.map((a) => [a.id, true])),
@@ -146,39 +172,88 @@ export class Workspace {
     this.activeRuns = new Set();
   }
   path(account, area = "workspace") {
-    return join(
-      this.dir,
-      ...(area === "activity" ? ["activity"] : []),
-      createHash("sha256").update(account).digest("hex") + ".json",
-    );
+    const name = createHash("sha256").update(account).digest("hex");
+    if (area === "activity") return join(this.dir, "activity", name + ".json");
+    if (area === "archive") return join(this.dir, "archive", name + ".json");
+    return join(this.dir, name + ".json");
   }
   async load(account, area = "workspace") {
-    const empty = () => (area === "activity" ? { runs: [] } : fresh());
-    await mkdir(area === "activity" ? join(this.dir, "activity") : this.dir, {
-      recursive: true,
-      mode: 0o700,
-    });
+    const empty = () =>
+      area === "activity"
+        ? { runs: [] }
+        : area === "archive"
+          ? { chats: [] }
+          : fresh();
+    await mkdir(
+      area === "workspace" ? this.dir : join(this.dir, area),
+      { recursive: true, mode: 0o700 },
+    );
+    const file = this.path(account, area);
+    let raw;
     try {
-      const data = JSON.parse(await readFile(this.path(account, area), "utf8"));
-      if (area === "activity")
-        return {
-          runs: (data.runs || []).map((r) =>
-            r.status === "running" && !this.activeRuns.has(r.id)
-              ? { ...r, status: "interrupted" }
-              : r,
-          ),
-        };
-      return {
-        ...fresh(),
-        ...data,
-        enabled: { ...fresh().enabled, ...data.enabled },
-      };
+      raw = await readFile(file, "utf8");
     } catch (e) {
       if (e.code === "ENOENT") return empty();
       throw new Error(
         "Could not read your local workspace. Your saved file has been preserved.",
       );
     }
+    let data;
+    try {
+      data = JSON.parse(raw);
+      if (!data || typeof data !== "object" || Array.isArray(data))
+        throw new SyntaxError("Workspace root is not an object");
+    } catch (e) {
+      if (area === "activity") return empty();
+      // Keep the damaged bytes beside the original and continue with a clean
+      // file, so one bad write never locks the user out of the app.
+      return this.recover(file, area, empty);
+    }
+    if (area === "activity")
+      return {
+        runs: (data.runs || []).map((r) =>
+          r.status === "running" && !this.activeRuns.has(r.id)
+            ? { ...r, status: "interrupted" }
+            : r,
+        ),
+      };
+    if (area === "archive")
+      return { chats: Array.isArray(data.chats) ? data.chats : [] };
+    return {
+      ...fresh(),
+      ...data,
+      enabled: { ...fresh().enabled, ...data.enabled },
+    };
+  }
+  async recover(file, area, empty) {
+    const copy = `${file.slice(0, -5)}.corrupt-${Date.now()}.json`;
+    try {
+      await rename(file, copy);
+    } catch (e) {
+      // Another request already moved it; read whatever is there now.
+      if (e.code === "ENOENT") {
+        try {
+          return JSON.parse(await readFile(file, "utf8"));
+        } catch {
+          return empty();
+        }
+      }
+      throw new Error(
+        "Your local workspace file is damaged and could not be set aside.",
+      );
+    }
+    const state = empty();
+    if (area === "workspace")
+      state.notices = [
+        {
+          id: randomUUID(),
+          type: "recovered",
+          file: basename(copy),
+          at: new Date().toISOString(),
+        },
+      ];
+    await writeFile(file, JSON.stringify(state), { mode: 0o600 });
+    return state;
   }
   async get(account) {
     await this.queue.catch(() => {});
@@ -203,6 +278,75 @@ export class Workspace {
     this[queue] = task;
     return task;
   }
+  async writeArea(account, area, state) {
+    await mkdir(area === "workspace" ? this.dir : join(this.dir, area), {
+      recursive: true,
+      mode: 0o700,
+    });
+    const file = this.path(account, area),
+      tmp = file + "." + randomUUID() + ".tmp";
+    await writeFile(tmp, JSON.stringify(state), { mode: 0o600 });
+    await rename(tmp, file);
+  }
+  async allChats(account) {
+    const [s, archive] = await Promise.all([
+      this.get(account),
+      this.load(account, "archive"),
+    ]);
+    return [...s.chats, ...archive.chats];
+  }
+  async searchChats(account, query) {
+    const q = typeof query === "string" ? query.trim().toLowerCase() : "";
+    if (!q || q.length > 200) return [];
+    const terms = q.split(/\s+/).filter(Boolean).slice(0, 8);
+    const results = [];
+    for (const chat of await this.allChats(account)) {
+      const title = chat.title.toLowerCase();
+      let score = terms.every((t) => title.includes(t)) ? 10 : 0,
+        snippet = "";
+      for (const m of chat.history) {
+        const text = m.content.toLowerCase();
+        if (terms.every((t) => text.includes(t))) {
+          score += 1;
+          if (!snippet) {
+            const at = Math.max(0, text.indexOf(terms[0]) - 60);
+            snippet = m.content.slice(at, at + 180).replace(/\s+/g, " ");
+          }
+        }
+      }
+      if (score)
+        results.push({
+          id: chat.id,
+          title: chat.title,
+          updatedAt: chat.updatedAt,
+          snippet,
+          score,
+        });
+    }
+    return results
+      .sort((a, b) => b.score - a.score || b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, 30);
+  }
+  async exportAll(account) {
+    const [s, archive, { runs }] = await Promise.all([
+      this.get(account),
+      this.load(account, "archive"),
+      this.getRuns(account),
+    ]);
+    return {
+      format: "jarvis-workspace-export",
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      preferences: s.preferences || null,
+      enabled: s.enabled,
+      customAddons: s.custom,
+      memory: s.memory,
+      notes: s.notes,
+      projects: s.projects,
+      conversations: [...s.chats, ...archive.chats],
+      activity: runs,
+    };
+  }
   updateRuns(account, fn) {
     return this.update(account, fn, "activity");
   }
@@ -211,9 +355,14 @@ export class Workspace {
       throw new Error("Choose a workspace action.");
     if (data.action === "getChat") {
       const s = await this.get(account);
-      return s.chats.find((c) => c.id === data.id) || null;
+      const found = s.chats.find((c) => c.id === data.id);
+      if (found) return found;
+      const archive = await this.load(account, "archive");
+      return archive.chats.find((c) => c.id === data.id) || null;
     }
-    return this.update(account, (s) => {
+    if (data.action === "searchChats") return this.searchChats(account, data.query);
+    if (data.action === "exportAll") return this.exportAll(account);
+    return this.update(account, async (s) => {
       if (data.action === "settings") {
         for (const [id, enabled] of Object.entries(data.enabled || {})) {
           if (
@@ -343,9 +492,9 @@ export class Workspace {
           typeof c.id !== "string" ||
           !/^[a-zA-Z0-9-]{1,80}$/.test(c.id) ||
           !Array.isArray(c.history) ||
-          c.history.length > 78 ||
+          c.history.length > MAX_CHAT_MESSAGES ||
           !Array.isArray(c.turns) ||
-          c.turns.length > 80
+          c.turns.length > MAX_CHAT_MESSAGES + 2
         )
           throw new Error("Invalid conversation.");
         if (
@@ -357,33 +506,126 @@ export class Workspace {
           )
         )
           throw new Error("Invalid conversation messages.");
+        const archive = await this.load(account, "archive");
+        const previous =
+          s.chats.find((x) => x.id === c.id) ||
+          archive.chats.find((x) => x.id === c.id);
         const chat = {
           id: c.id,
-          title: String(c.title || "New conversation").slice(0, 90),
+          title: String(
+            c.title || previous?.title || "New conversation",
+          ).slice(0, 90),
+          // A title the user typed is never replaced by an automatic one.
+          titleLocked: Boolean(previous?.titleLocked),
           history: c.history,
           turns: c.turns,
           updatedAt: new Date().toISOString(),
         };
-        if (JSON.stringify(chat).length > 1300000)
+        if (chat.titleLocked) chat.title = previous.title;
+        if (JSON.stringify(chat).length > MAX_CHAT_BYTES)
           throw new Error(
             "This conversation is too large to save. Export it before starting a new chat.",
           );
         s.chats = s.chats.filter((x) => x.id !== chat.id);
         s.chats.unshift(chat);
-        s.chats = s.chats.slice(0, 30);
-        return { id: chat.id, updatedAt: chat.updatedAt };
+        // Older conversations move to the archive file instead of being deleted.
+        const overflow = s.chats.slice(RECENT_CHATS);
+        const wasArchived = archive.chats.some((x) => x.id === chat.id);
+        if (overflow.length || wasArchived) {
+          s.chats = s.chats.slice(0, RECENT_CHATS);
+          archive.chats = [
+            ...overflow,
+            ...archive.chats.filter(
+              (x) =>
+                x.id !== chat.id && !overflow.some((o) => o.id === x.id),
+            ),
+          ];
+          await this.writeArea(account, "archive", archive);
+        }
+        return { id: chat.id, updatedAt: chat.updatedAt, title: chat.title };
+      }
+      if (data.action === "renameChat") {
+        const title = typeof data.title === "string" ? data.title.trim() : "";
+        if (!title || title.length > 90)
+          throw new Error("Use a conversation name of 1–90 characters.");
+        const archive = await this.load(account, "archive");
+        const chat =
+          s.chats.find((c) => c.id === data.id) ||
+          archive.chats.find((c) => c.id === data.id);
+        if (!chat) throw new Error("That conversation no longer exists.");
+        chat.title = title;
+        chat.titleLocked = true;
+        if (archive.chats.includes(chat))
+          await this.writeArea(account, "archive", archive);
+        return { id: chat.id, title };
       }
       if (data.action === "deleteChat") {
         s.chats = s.chats.filter((c) => c.id !== data.id);
+        const archive = await this.load(account, "archive");
+        if (archive.chats.some((c) => c.id === data.id)) {
+          archive.chats = archive.chats.filter((c) => c.id !== data.id);
+          await this.writeArea(account, "archive", archive);
+        }
+        return { ok: true };
+      }
+      if (data.action === "updateMemory") {
+        const item = s.memory.find((m) => m.id === data.id);
+        if (!item) throw new Error("That memory no longer exists.");
+        const text = typeof data.text === "string" ? data.text.trim() : "";
+        if (!text || text.length > 1000)
+          throw new Error("Use a memory up to 1,000 characters.");
+        if (
+          s.memory.some(
+            (m) => m.id !== item.id && m.text.toLowerCase() === text.toLowerCase(),
+          )
+        )
+          throw new Error("You already have a memory with that text.");
+        item.text = text;
+        item.updatedAt = new Date().toISOString();
+        return item;
+      }
+      if (data.action === "updateNote") {
+        const note = s.notes.find((n) => n.id === data.id);
+        if (!note) throw new Error("That note no longer exists.");
+        if (
+          typeof data.title !== "string" ||
+          !data.title.trim() ||
+          typeof data.content !== "string" ||
+          data.content.length > 20000
+        )
+          throw new Error("A note needs a title and up to 20,000 characters.");
+        note.title = data.title.trim().slice(0, 150);
+        note.content = data.content;
+        note.updatedAt = new Date().toISOString();
+        return note;
+      }
+      if (data.action === "dismissNotice") {
+        s.notices = (s.notices || []).filter((n) => n.id !== data.id);
+        return { ok: true };
+      }
+      if (data.action === "savePreferences") {
+        s.preferences = validatePreferences(data.preferences);
+        return s.preferences;
+      }
+      if (data.action === "deleteAll") {
+        if (data.confirm !== "DELETE")
+          throw new Error("Type DELETE to confirm erasing this workspace.");
+        for (const key of Object.keys(s)) delete s[key];
+        Object.assign(s, fresh());
+        await this.writeArea(account, "archive", { chats: [] });
+        await this.updateRuns(account, (r) => {
+          r.runs = [];
+        });
         return { ok: true };
       }
       throw new Error("Unknown workspace action.");
     });
   }
   async overview(account) {
-    const [s, { runs }] = await Promise.all([
+    const [s, { runs }, archive] = await Promise.all([
       this.get(account),
       this.getRuns(account),
+      this.load(account, "archive"),
     ]);
     return {
       addons: [...BUILTINS, ...s.custom].map((a) => ({
@@ -394,11 +636,13 @@ export class Workspace {
       notes: s.notes,
       projects: s.projects,
       runs,
-      chats: s.chats.map(({ id, title, updatedAt }) => ({
+      chats: [...s.chats, ...archive.chats].map(({ id, title, updatedAt }) => ({
         id,
         title,
         updatedAt,
       })),
+      preferences: s.preferences || null,
+      notices: s.notices || [],
     };
   }
 }
