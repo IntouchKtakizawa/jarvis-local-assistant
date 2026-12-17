@@ -9,18 +9,25 @@ import { ReferenceProvider } from "./references.js";
 import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { OllamaProvider } from "./ollama.js";
 import { ChatGPTAuth, AuthError } from "./auth.js";
 import { lockRuntime } from "./runtime-lock.js";
 import { ChatGPTProvider } from "./chatgpt.js";
-import { speak, transcribe, ttsProvider, voiceStatus } from "./voice.js";
+import { speak, speakable, listVoices, transcribe, ttsProvider, voiceStatus } from "./voice.js";
+import { AppSettings } from "./settings.js";
+import { SpeechService } from "./speech.js";
+import { runDiagnostics, sanitizedReport, ollamaInstalled, ollamaRunning } from "./diagnostics.js";
+import { describeModels } from "./models.js";
 const port = Number(process.env.PORT || 3210),
   origin = `http://127.0.0.1:${port}`;
 const MAX_REQUEST_MESSAGES = 400;
-const providerName = process.env.AI_PROVIDER || "chatgpt";
-if (!["chatgpt", "ollama"].includes(providerName))
+const version = JSON.parse(
+  await readFile(new URL("../package.json", import.meta.url), "utf8"),
+).version;
+if (process.env.AI_PROVIDER && !["chatgpt", "ollama"].includes(process.env.AI_PROVIDER))
   throw new Error("AI_PROVIDER must be chatgpt or ollama");
 function localURL(value) {
   const u = new URL(value);
@@ -39,13 +46,43 @@ const authDir = join(dataDir, "auth") + "/";
 await lockRuntime(authDir);
 const auth = new ChatGPTAuth({ dir: authDir, origin });
 await auth.ready;
-const provider =
-  providerName === "chatgpt"
-    ? new ChatGPTProvider(auth)
-    : new OllamaProvider(
-        localURL(process.env.OLLAMA_URL || "http://127.0.0.1:11434"),
-        process.env.OLLAMA_MODEL || "qwen2.5:3b",
-      );
+// Provider choice lives in settings.json (set in the app); AI_PROVIDER is the
+// default for a first run. Switching takes effect without a restart.
+const settings = new AppSettings(join(dataDir, "settings.json"));
+await settings.load();
+const chatgptProvider = new ChatGPTProvider(auth);
+let ollamaProvider = null;
+function providerName() {
+  return settings.get().provider;
+}
+function provider() {
+  if (providerName() === "chatgpt") return chatgptProvider;
+  const s = settings.get();
+  const key = [s.ollamaUrl, s.ollamaModel, s.ollamaTemperature, s.ollamaContext].join("|");
+  if (!ollamaProvider || ollamaProvider.key !== key) {
+    ollamaProvider = new OllamaProvider(localURL(s.ollamaUrl), s.ollamaModel || "qwen2.5:3b", {
+      temperature: s.ollamaTemperature,
+      contextLength: s.ollamaContext,
+    });
+    ollamaProvider.key = key;
+  }
+  return ollamaProvider;
+}
+// Model catalogues change rarely; avoid a network round trip on every status call.
+let modelCache = null;
+async function availableModels({ fresh = false } = {}) {
+  const name = providerName();
+  const a = await auth.status();
+  const key = [name, a.activeId, settings.get().ollamaUrl].join("|");
+  if (!fresh && modelCache?.key === key && Date.now() - modelCache.at < 60000)
+    return modelCache.models;
+  let models = [];
+  if (name === "ollama") models = await provider().models({ detailed: true });
+  else if (a.signedIn && a.planEnabled) models = await provider().models();
+  models = describeModels(name, models);
+  modelCache = { key, at: Date.now(), models };
+  return models;
+}
 const referenceProvider = new ReferenceProvider();
 const webProvider = new WebProvider();
 const weatherProvider = new WeatherProvider();
@@ -65,11 +102,16 @@ const workspace = new Workspace(
   join(dataDir, "workspace") + "/",
 );
 async function workspaceAccount() {
-  return providerName === "ollama"
+  return providerName() === "ollama"
     ? "ollama-local"
     : (await auth.status()).activeId || "guest";
 }
 const whisper = localURL(process.env.WHISPER_URL || "http://127.0.0.1:8080");
+const speech = new SpeechService({
+  url: whisper,
+  modelsDir: fileURLToPath(new URL("../models/", import.meta.url)),
+  settings,
+});
 const files = {
   "/floating-ui.js": ["floating-ui.js", "text/javascript"],
   "/ui-spec.js": ["ui-spec.js", "text/javascript"],
@@ -89,6 +131,8 @@ const files = {
   "/workspace-ui.js": ["workspace-ui.js", "text/javascript"],
   "/connection.js": ["connection.js", "text/javascript"],
   "/chat-tools.js": ["chat-tools.js", "text/javascript"],
+  "/settings-ui.js": ["settings-ui.js", "text/javascript"],
+  "/setup-ui.js": ["setup-ui.js", "text/javascript"],
 };
 const vendors = {
   "/vendor/leaflet.js": ["leaflet/dist/leaflet.js", "text/javascript"],
@@ -134,6 +178,23 @@ function cookie(req, name) {
     .find((s) => s.startsWith(name + "="))
     ?.slice(name.length + 1);
 }
+async function diagnostics() {
+  return runDiagnostics({
+    version,
+    dataDir,
+    settings,
+    auth,
+    speech,
+    tts: voiceStatus,
+    providerStatus: async () => {
+      try {
+        return { models: await availableModels({ fresh: true }) };
+      } catch (e) {
+        return { error: safeError(e) };
+      }
+    },
+  });
+}
 export const server = http.createServer(async (req, res) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Cache-Control", "no-store");
@@ -172,6 +233,12 @@ export const server = http.createServer(async (req, res) => {
     }
     if (
       path.startsWith("/api/auth/") ||
+      path.startsWith("/api/settings") ||
+      path.startsWith("/api/speech/") ||
+      path.startsWith("/api/diagnostics") ||
+      path === "/api/export" ||
+      path === "/api/workspace/copy" ||
+      path === "/api/workspace/sources" ||
       path === "/api/bridge/code" ||
       path === "/api/bridge/devices" ||
       path === "/api/bridge/revoke"
@@ -289,35 +356,160 @@ export const server = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && path === "/api/status") {
       const authState = await auth.status();
+      const name = providerName();
       let models = [],
         error = null;
       try {
-        if (providerName === "ollama")
-          models = (await provider.models()).map((id) => ({ id, name: id }));
-        else if (authState.signedIn && authState.planEnabled)
-          models = await provider.models();
+        models = await availableModels({ fresh: url.searchParams.has("fresh") });
       } catch (e) {
         error = {
-          message: safeError(e),
-          code: e.code,
+          message:
+            name === "ollama"
+              ? "JARVIS can’t reach Ollama on this computer. Open the Ollama app, then press Reconnect."
+              : safeError(e),
+          code: e.code || (name === "ollama" ? "ollama_offline" : undefined),
           status: e.status,
           requestId: e.requestId,
         };
       }
-      const stt = await fetch(whisper, { signal: AbortSignal.timeout(1500) })
-        .then((r) => r.ok)
-        .catch(() => false);
+      const speechState = await speech.status();
+      const s = settings.get();
       return json(res, 200, {
-        provider: providerName,
+        version,
+        provider: name,
         connected: models.length > 0,
         auth: authState,
         models,
-        defaultModel: providerName === "ollama" ? provider.model : "gpt-6-luna",
+        defaultModel:
+          models.find((m) => m.recommended)?.id ||
+          (name === "ollama" ? s.ollamaModel || models[0]?.id : "gpt-6-luna"),
         error,
-        stt,
+        stt: speechState.ready,
+        speech: {
+          running: speechState.running,
+          binary: speechState.binary,
+          model: speechState.selected,
+          error: speechState.error,
+        },
         tts: await voiceStatus(),
         ttsProvider,
+        setupComplete: s.setupComplete,
+        voice: { name: s.ttsVoice, rate: s.ttsRate },
       });
+    }
+    if (req.method === "GET" && path === "/api/settings") {
+      const s = settings.get();
+      const [voices, speechState, installed, running] = await Promise.all([
+        listVoices(),
+        speech.status(),
+        ollamaInstalled(),
+        ollamaRunning(s.ollamaUrl),
+      ]);
+      return json(res, 200, {
+        settings: s,
+        voices,
+        speech: speechState,
+        ollama: { installed, running, url: s.ollamaUrl },
+        dataDir: dataDir.replace(homedir(), "~"),
+        version,
+        platform: process.platform,
+        arch: process.arch,
+      });
+    }
+    if (req.method === "POST" && path === "/api/settings") {
+      const patch = JSON.parse(await body(req, 20000));
+      const switching = "provider" in patch && patch.provider !== providerName();
+      const apply = () => settings.update(patch);
+      const next = switching ? await mutate(apply) : await apply();
+      modelCache = null;
+      if ("speechModel" in patch && speech.child) speech.restart().catch(() => {});
+      return json(res, 200, { settings: next });
+    }
+    if (req.method === "GET" && path === "/api/diagnostics") {
+      return json(res, 200, await diagnostics());
+    }
+    if (req.method === "GET" && path === "/api/diagnostics/export") {
+      const report = await diagnostics();
+      const { runs } = await workspace.getRuns(await workspaceAccount());
+      const recentErrors = runs
+        .filter((r) => r.errorCode)
+        .slice(0, 10)
+        .map((r) => `${r.startedAt} ${r.status} ${r.errorCode}`);
+      res.writeHead(200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="jarvis-diagnostics.txt"',
+      });
+      return res.end(sanitizedReport(report, { provider: providerName(), recentErrors }));
+    }
+    if (req.method === "POST" && path === "/api/test-connection") {
+      const { model } = JSON.parse(await body(req, 2000));
+      const started = Date.now();
+      const models = await availableModels({ fresh: true });
+      const chosen = models.find((m) => m.id === model)?.id || models[0]?.id;
+      if (!chosen)
+        throw new AuthError("No model is available to test.", "no_models", 409);
+      const turn = await provider().agentTurn(
+        [{ role: "user", content: "Reply with the single word: ready" }],
+        chosen,
+        [],
+        AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]),
+        "You are a connection test. Reply with one word.",
+      );
+      return json(res, 200, {
+        ok: Boolean(turn.text.trim()),
+        model: chosen,
+        ms: Date.now() - started,
+        reply: turn.text.trim().slice(0, 40),
+      });
+    }
+    if (req.method === "POST" && path === "/api/speech/start") {
+      await speech.ensure();
+      return json(res, 200, await speech.status());
+    }
+    if (req.method === "POST" && path === "/api/speech/stop") {
+      speech.stop();
+      return json(res, 200, await speech.status());
+    }
+    if (req.method === "POST" && path === "/api/speech/download") {
+      const { name } = JSON.parse(await body(req, 2000));
+      return json(res, 200, speech.startDownload(name));
+    }
+    if (req.method === "POST" && path === "/api/speech/cancel") {
+      speech.cancelDownload();
+      return json(res, 200, { ok: true });
+    }
+    if (req.method === "GET" && path === "/api/export") {
+      const data = await workspace.exportAll(await workspaceAccount());
+      data.settings = settings.get();
+      res.writeHead(200, {
+        "Content-Type": "application/json",
+        "Content-Disposition": `attachment; filename="jarvis-export-${new Date().toISOString().slice(0, 10)}.json"`,
+      });
+      return res.end(JSON.stringify(data, null, 2));
+    }
+    if (req.method === "GET" && path === "/api/workspace/sources") {
+      const a = await auth.status();
+      const current = await workspaceAccount();
+      const sources = [
+        ...a.accounts.map((x) => ({ id: x.id, label: "ChatGPT · " + x.label.replace(/^Account \d+ · /, "") })),
+        { id: "ollama-local", label: "Local model workspace" },
+      ].filter((x) => x.id !== current);
+      const counted = await Promise.all(
+        sources.map(async (x) => {
+          const o = await workspace.overview(x.id);
+          return { ...x, chats: o.chats.length, memory: o.memory.length, notes: o.notes.length, projects: o.projects.length };
+        }),
+      );
+      return json(res, 200, { sources: counted.filter((x) => x.chats + x.memory + x.notes + x.projects > 0) });
+    }
+    if (req.method === "POST" && path === "/api/workspace/copy") {
+      const { from } = JSON.parse(await body(req, 2000));
+      const a = await auth.status();
+      const allowed = ["ollama-local", ...a.accounts.map((x) => x.id)];
+      const to = await workspaceAccount();
+      if (!allowed.includes(from) || from === to)
+        throw new AuthError("Choose another workspace to copy from.", "invalid_source", 400);
+      return json(res, 200, await mutate(() => workspace.copyFrom(from, to)));
     }
     if (req.method === "GET" && path === "/api/workspace")
       return json(res, 200, await workspace.overview(await workspaceAccount()));
@@ -410,7 +602,7 @@ export const server = http.createServer(async (req, res) => {
         data.model.length > 160
       )
         return json(res, 400, { error: "Choose a valid model" });
-      if (providerName === "chatgpt") {
+      if (providerName() === "chatgpt") {
         const s = await auth.status();
         if (s.pending)
           throw new AuthError(
@@ -455,7 +647,7 @@ export const server = http.createServer(async (req, res) => {
       ]);
       try {
         await runAgent({
-          provider,
+          provider: provider(),
           model: data.model,
           messages: data.messages,
           signal,
@@ -502,19 +694,28 @@ export const server = http.createServer(async (req, res) => {
         wav.toString("ascii", 8, 12) !== "WAVE"
       )
         return json(res, 400, { error: "Expected WAV audio" });
-      return json(res, 200, {
-        text: await transcribe(
-          wav,
-          whisper,
-          AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]),
-        ),
-      });
+      await speech.ensure();
+      const text = await transcribe(
+        wav,
+        whisper,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]),
+      );
+      speech.touch();
+      return json(res, 200, { text });
     }
     if (req.method === "POST" && path === "/api/speak") {
-      const { text } = JSON.parse(await body(req));
-      if (typeof text !== "string" || !text.trim() || text.length > 5000)
+      const data = JSON.parse(await body(req));
+      const text = typeof data.text === "string" ? speakable(data.text) : "";
+      if (!text || text.length > 5000)
         return json(res, 400, { error: "Speech must be 1–5000 characters" });
-      const audio = await speak(text, controller.signal);
+      const s = settings.get();
+      const voices = await listVoices();
+      const voice =
+        typeof data.voice === "string" && voices.some((v) => v.name === data.voice)
+          ? data.voice
+          : s.ttsVoice;
+      const rate = Number.isFinite(data.rate) ? Math.min(320, Math.max(90, data.rate)) : s.ttsRate;
+      const audio = await speak(text, controller.signal, { voice, rate });
       res.writeHead(200, { "Content-Type": "audio/wav" });
       return res.end(audio);
     }
@@ -526,12 +727,13 @@ export const server = http.createServer(async (req, res) => {
   }
 });
 server.listen(port, "127.0.0.1", () =>
-  console.log(`JARVIS → ${origin} (${providerName})`),
+  console.log(`JARVIS ${version} → ${origin} (${providerName()})`),
 );
 
 for (const signal of ["SIGTERM", "SIGINT"])
   process.once(signal, () => {
     for (const c of activeChats) c.abort();
+    speech.stop();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000).unref();
   });

@@ -375,11 +375,11 @@
         </button>
       </footer>
     </div>
-    <dialog id="settings">
+    <dialog id="settings" aria-labelledby="settings-title">
       <div class="settings-heading">
         <div>
-          <div class="eyebrow">PERSONALISE YOUR WORKSPACE</div>
-          <h2>Connections & voice</h2>
+          <div class="eyebrow">MAKE JARVIS YOURS</div>
+          <h2 id="settings-title">Settings</h2>
         </div>
         <button
           id="settings-close"
@@ -389,119 +389,202 @@
           ×
         </button>
       </div>
+      <div class="settings-tabs" role="tablist" aria-label="Settings level">
+        <button role="tab" id="tab-basic" aria-selected="true" aria-controls="settings-basic">Basic</button
+        ><button role="tab" id="tab-advanced" aria-selected="false" aria-controls="settings-advanced">Advanced</button>
+      </div>
       <div class="settings-scroll">
-        <section class="systems">
-          <div class="section-heading">
-            <span>INTELLIGENCE</span
-            ><button id="refresh" class="text-button">
-              ↻ Refresh connections
-            </button>
-          </div>
-          <div class="account-card" id="account-card">
-            <label for="account" class="eyebrow">CHATGPT ACCOUNT</label
-            ><select id="account" aria-label="ChatGPT account"></select>
-            <p id="auth-feedback" role="status"></p>
-            <p id="auth-summary">Use your ChatGPT plan. No API key needed.</p>
-            <button id="sign-in" class="signin">Continue with ChatGPT</button
-            ><a
-              id="sign-in-link"
-              target="_self"
-              rel="noreferrer noopener"
-              hidden
-              >Open ChatGPT sign-in ↗</a
-            ><button id="cancel-login" class="text-button" hidden>
-              Cancel sign-in</button
-            ><button id="sign-out" class="text-button" hidden>
-              Sign out of JARVIS</button
-            ><a
-              class="usage-link"
-              href="https://chatgpt.com/settings/usage"
-              target="_blank"
-              rel="noreferrer noopener"
-              >Manage usage ↗</a
-            >
-          </div>
-          <label for="model" class="eyebrow model-label">ACTIVE MODEL</label
-          ><select id="model" aria-label="AI model"></select>
-          <div class="section-heading voice-heading">
-            <span>LOCAL VOICE</span><span>NO VOICE API BILL</span>
-          </div>
-          <p class="settings-description">
-            Whisper recognises your words on this machine. A local synthetic
-            voice reads replies. This is separate from ChatGPT Voice Mode.
-          </p>
-          <button id="test-voice" class="outline">
-            Preview assistant voice <span>▷</span>
-          </button>
-          <details class="voice-info">
-            <summary>Can I use ChatGPT Voice Mode?</summary>
-            <p>
-              ChatGPT subscription sign-in currently doesn’t include audio for
-              this app. A similar live voice experience would need OpenAI’s
-              separately billed Realtime API. Local voice is enabled here by
-              default.
+        <div id="settings-basic" role="tabpanel" aria-labelledby="tab-basic">
+          <section class="settings-section" id="section-connection">
+            <div class="section-heading">
+              <span>AI CONNECTION</span
+              ><button id="refresh" class="text-button">↻ Reconnect</button>
+            </div>
+            <div class="provider-choice" role="radiogroup" aria-label="Where JARVIS’s AI runs">
+              <label class="provider-option"
+                ><input type="radio" name="provider" value="chatgpt" />
+                <span><b>ChatGPT account</b><small>Uses your ChatGPT plan. No API key, no separate bill. Prompts are sent to OpenAI.</small></span></label
+              ><label class="provider-option"
+                ><input type="radio" name="provider" value="ollama" />
+                <span><b>Local model (Ollama)</b><small>Runs entirely on this computer. Free and private; slower on small machines.</small></span></label>
+            </div>
+            <p class="settings-description fine">
+              OpenAI API keys (billed separately) aren’t supported in this version.
+              Each choice keeps its own conversations and memory.
+              <button type="button" class="text-button" id="copy-workspace" hidden>Copy my data from another workspace…</button>
             </p>
-            <a
-              href="https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations"
-              target="_blank"
-              rel="noopener noreferrer"
-              >OpenAI’s supported capabilities ↗</a
-            >
-          </details>
-        </section>
-        <details class="voice-info" id="context-info">
-          <summary>Internet access & privacy</summary>
-          <p>
-            With Internet on, Jarvis searches public factual questions using
-            DuckDuckGo, reads up to three public pages, and includes source
-            links. Paste a public HTTPS URL to ask about a specific page. Only
-            your latest lookup query is sent to the search provider; your
-            conversation is not. Page reading does not use browser cookies or
-            your signed-in accounts.
-          </p>
-          <p>
-            Some websites block reading or require JavaScript; those sources are
-            marked Search result. Lookup failures appear above your message box.
-            Internet off disables automatic web and topic lookups. Direct image
-            searches still use Wikimedia Commons.
-          </p>
-        </details>
-        <details class="voice-info" id="memory-info">
-          <summary>Memory & saved conversations</summary>
-          <p>
-            Conversations now save on this Mac and can be resumed in Workspace →
-            Conversations. Each saved chat can hold up to 39 exchanges. Jarvis
-            selects recent and relevant context for each reply. Older
-            conversations remain separate; they are not all sent to the model.
-          </p>
-          <p>
-            Personal memory saves facts you explicitly ask Jarvis to remember
-            and can carry them into new chats. View or delete them in Workspace
-            → Memory, or switch the Memory add-on off. Local calendar plans
-            remain separate in browser storage.
-          </p>
-        </details>
-        <section class="activity">
-          <p class="settings-description">
-            Live voice sends your speech after a short pause, reads the reply
-            aloud, then listens again. You can stop at any time. It uses local
-            Whisper and local speech synthesis.
-          </p>
-          <div class="section-heading">
-            <span>RECENT ACTIVITY</span><span>THIS SESSION</span>
-          </div>
-          <ol id="activity"></ol>
-        </section>
-        <section class="local-note">
-          <p>
-            Chat uses your ChatGPT plan with OpenAI. Speech recognition and
-            voice synthesis run on this Mac.
-          </p>
-          <small
-            >Chats, notes, memories and recent activity are stored on this Mac.
-            Relevant context is sent to the connected model.</small
-          >
-        </section>
+            <div class="account-card" id="account-card">
+              <label for="account" class="eyebrow">CHATGPT ACCOUNT</label
+              ><select id="account" aria-label="ChatGPT account"></select>
+              <p id="auth-feedback" role="status"></p>
+              <p id="auth-summary">Use your ChatGPT plan. No API key needed.</p>
+              <button id="sign-in" class="signin">Continue with ChatGPT</button
+              ><a
+                id="sign-in-link"
+                target="_self"
+                rel="noreferrer noopener"
+                hidden
+                >Open ChatGPT sign-in ↗</a
+              ><button id="cancel-login" class="text-button" hidden>
+                Cancel sign-in</button
+              ><button id="sign-out" class="text-button" hidden>
+                Sign out of JARVIS</button
+              ><a
+                class="usage-link"
+                href="https://chatgpt.com/settings/usage"
+                target="_blank"
+                rel="noreferrer noopener"
+                >Manage usage ↗</a
+              >
+            </div>
+            <div class="account-card" id="ollama-card" hidden>
+              <p id="ollama-summary" role="status">Checking for Ollama…</p>
+              <ol class="setup-steps" id="ollama-steps" hidden>
+                <li>Download Ollama from <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">ollama.com/download ↗</a> and open it.</li>
+                <li>Get a model. Recommended for 8 GB Macs: <code>qwen2.5:3b</code> (about 2 GB). In Terminal: <code>ollama pull qwen2.5:3b</code></li>
+                <li>Come back here and press <b>Reconnect</b>.</li>
+              </ol>
+            </div>
+            <div class="test-row">
+              <button id="test-connection" class="outline" type="button">Test connection</button>
+              <span id="test-result" role="status"></span>
+            </div>
+          </section>
+          <section class="settings-section">
+            <div class="section-heading"><span>MODEL</span></div>
+            <label for="model" class="sr-only">AI model</label
+            ><select id="model" aria-label="AI model"></select>
+            <p class="settings-description fine" id="model-hint"></p>
+          </section>
+          <section class="settings-section">
+            <div class="section-heading"><span>VOICE</span><span>ON THIS COMPUTER</span></div>
+            <div class="field-grid">
+              <label>Voice<select id="voice-select"></select></label>
+              <label>Speed <output id="rate-out">175</output><input id="voice-rate" type="range" min="120" max="260" step="5" value="175" /></label>
+              <label>Volume <output id="volume-out">100%</output><input id="voice-volume" type="range" min="0.2" max="1" step="0.05" value="1" /></label>
+            </div>
+            <button id="test-voice" class="outline">
+              Preview assistant voice <span>▷</span>
+            </button>
+          </section>
+          <section class="settings-section">
+            <div class="section-heading"><span>MICROPHONE</span><span>SPEECH STAYS ON THIS COMPUTER</span></div>
+            <div class="field-grid">
+              <label>Microphone<select id="mic-select"><option value="">System default</option></select></label>
+              <label>Pause before sending <output id="silence-out">1.2 s</output><input id="silence" type="range" min="0.6" max="3" step="0.1" value="1.2" /></label>
+            </div>
+            <div class="test-row">
+              <button id="test-mic" class="outline" type="button">Test microphone</button>
+              <meter id="mic-meter" min="0" max="1" value="0" aria-label="Microphone level"></meter>
+              <span id="mic-result" role="status"></span>
+            </div>
+            <div class="account-card" id="speech-card">
+              <p id="speech-summary" role="status">Checking speech recognition…</p>
+              <div id="speech-actions" class="test-row"></div>
+            </div>
+          </section>
+          <section class="settings-section">
+            <div class="section-heading"><span>PERSONALISATION</span><span>OPTIONAL</span></div>
+            <form id="prefs-form" class="field-grid">
+              <label>What should JARVIS call you?<input id="pref-name" maxlength="40" autocomplete="given-name" placeholder="Your name" /></label>
+              <label>Reply length<select id="pref-length"><option value="short">Short</option><option value="balanced">Balanced</option><option value="detailed">Detailed</option></select></label>
+              <label>Style<select id="pref-style"><option value="friendly">Friendly</option><option value="professional">Professional</option><option value="concise">Direct</option><option value="playful">Playful</option></select></label>
+              <label>Preferred language<input id="pref-language" maxlength="40" placeholder="Any (follows you)" /></label>
+              <button class="planner-add" type="submit">Save preferences</button>
+              <span id="prefs-result" role="status"></span>
+            </form>
+          </section>
+          <section class="settings-section" id="section-privacy">
+            <div class="section-heading"><span>PRIVACY & YOUR DATA</span></div>
+            <div class="local-note">
+              <p>
+                Chat uses your ChatGPT plan with OpenAI. Speech recognition and
+                voice synthesis run on this Mac.
+              </p>
+              <small>Stored only on this computer: conversations, notes, memories, preferences and sign-in.
+                Sent to the AI provider with each request: your message, recent conversation, and only the memories and notes relevant to it.
+                Local speech means your voice never leaves this computer — but the transcribed text is sent to the AI provider like a typed message.
+                The microphone is on only while the listening indicator shows.</small>
+            </div>
+            <details class="voice-info" id="context-info">
+              <summary>Internet access</summary>
+              <p>
+                With Internet on, JARVIS can search public questions (DuckDuckGo), read up to three public pages and shows the sources it used.
+                Only the search query is sent to the search provider, never your conversation. Pages that block reading are labelled “Search result”.
+                Turn Internet off with the toggle under the message box.
+              </p>
+            </details>
+            <div class="test-row">
+              <a class="outline button-link" id="export-data" href="/api/export" download>Export all my data</a>
+              <button class="outline" type="button" id="open-memory">Manage memory</button>
+            </div>
+            <details class="voice-info danger-zone">
+              <summary>Delete all my data</summary>
+              <p>Erases every conversation, memory, note, project and preference in this workspace. This can’t be undone — export first if you might want it back.</p>
+              <form id="delete-all-form" class="test-row">
+                <label>Type DELETE to confirm <input id="delete-confirm" autocomplete="off" /></label>
+                <button class="text-button danger" type="submit">Delete everything</button>
+                <span id="delete-result" role="status"></span>
+              </form>
+            </details>
+          </section>
+        </div>
+        <div id="settings-advanced" role="tabpanel" aria-labelledby="tab-advanced" hidden>
+          <section class="settings-section" id="section-diagnostics">
+            <div class="section-heading"><span>DIAGNOSTICS</span><span id="diag-time"></span></div>
+            <ul id="diagnostics" class="diagnostics"><li>Run diagnostics to check every part of JARVIS.</li></ul>
+            <div class="test-row wrap">
+              <button class="outline" type="button" id="run-diagnostics">Run diagnostics</button>
+              <button class="outline" type="button" data-proxy="test-connection">Test AI connection</button>
+              <button class="outline" type="button" data-proxy="test-mic">Test microphone</button>
+              <button class="outline" type="button" data-proxy="test-voice">Test voice</button>
+              <button class="outline" type="button" data-proxy="refresh">Reconnect</button>
+              <a class="outline button-link" href="/api/diagnostics/export" download>Export diagnostic log</a>
+            </div>
+            <p class="settings-description fine">The exported log contains system status and error codes only — no conversations, credentials or e-mail addresses.</p>
+          </section>
+          <section class="settings-section">
+            <div class="section-heading"><span>CONTEXT MANAGEMENT</span></div>
+            <p class="settings-description">
+              Each request includes your recent conversation (up to about 48,000 characters), up to three relevant older exchanges,
+              up to 12 relevant memories and relevant project records. Older messages are summarised as excerpts, not dropped from your saved chat.
+              Switch Personal memory or Project context off in Workspace → Add-ons to exclude them.
+            </p>
+          </section>
+          <section class="settings-section">
+            <div class="section-heading"><span>PERFORMANCE</span></div>
+            <div class="field-grid">
+              <label>Speech model<select id="speech-model"></select></label>
+              <label>Stop speech recognition after idle<select id="speech-idle"><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="30">30 minutes</option><option value="0">Never</option></select></label>
+            </div>
+            <p class="settings-description fine">Speech recognition starts only when you use the microphone and stops after the idle time to free memory. The smaller model is faster on 8 GB machines.</p>
+          </section>
+          <section class="settings-section" id="section-model-params">
+            <div class="section-heading"><span>MODEL PARAMETERS</span><span>LOCAL MODELS ONLY</span></div>
+            <div class="field-grid">
+              <label>Creativity (temperature)<input id="ollama-temp" type="number" min="0" max="2" step="0.1" placeholder="Model default" /></label>
+              <label>Context window (tokens)<input id="ollama-ctx" type="number" min="2048" max="131072" step="1024" placeholder="Model default" /></label>
+              <label>Ollama address<input id="ollama-url" placeholder="http://127.0.0.1:11434" /></label>
+            </div>
+            <button class="outline" type="button" id="save-advanced">Save advanced settings</button>
+            <span id="advanced-result" role="status"></span>
+            <p class="settings-description fine">ChatGPT models use OpenAI’s settings. Larger context windows use more memory.</p>
+          </section>
+          <section class="settings-section">
+            <div class="section-heading"><span>LOCAL SERVICE</span></div>
+            <dl class="facts" id="backend-facts"></dl>
+          </section>
+          <section class="settings-section activity">
+            <div class="section-heading">
+              <span>DEVELOPER · RECENT ACTIVITY</span><span>THIS SESSION</span>
+            </div>
+            <ol id="activity"></ol>
+            <div class="test-row wrap">
+              <button class="outline" type="button" id="open-activity">Request history</button>
+              <button class="outline" type="button" id="rerun-setup">Run setup again</button>
+            </div>
+          </section>
+        </div>
       </div>
     </dialog>
     <dialog id="image-viewer">

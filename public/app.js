@@ -3,6 +3,8 @@ import { apiFetch, isHosted, initConnection } from "./connection.js";
 import { initWorkspace, renderResult } from "./workspace-ui.js";
 import { renderMessage } from "./message-ui.js";
 import { copyText, flash, autoTitle, explainError } from "./chat-tools.js";
+import { initSettings, micConstraints, silenceMs, voiceVolume, micError } from "./settings-ui.js";
+import { initSetup } from "./setup-ui.js";
 import { renderMap } from "./map-ui.js";
 import { renderPlanner } from "./planner-ui.js";
 import { renderWeather } from "./weather-ui.js";
@@ -23,7 +25,9 @@ let liveMode = false,
 let transcript = [],
   conversationId = null,
   restoring = false,
-  workspaceUI;
+  workspaceUI,
+  settingsUI,
+  setupUI;
 let history = [],
   status = {},
   busy = false,
@@ -185,7 +189,7 @@ async function refresh({ quiet = false } = {}) {
     for (const model of status.models) {
       const option = document.createElement("option");
       option.value = model.id;
-      option.textContent = model.name;
+      option.textContent = model.name + (model.recommended ? " — recommended" : "");
       $("#model").append(option);
     }
     if (!status.models.length) {
@@ -204,6 +208,16 @@ async function refresh({ quiet = false } = {}) {
           : $("#model").options[0].value;
     const cloud = status.provider === "chatgpt",
       auth = status.auth;
+    const chosen = status.models.find((m) => m.id === $("#model").value);
+    const recommended = status.models.find((m) => m.recommended);
+    $("#model-hint").textContent = !status.models.length
+      ? "Connect an AI above to choose a model."
+      : chosen?.large
+        ? "This model is large and may be slow or run out of memory on an 8 GB computer."
+        : recommended && recommended !== chosen
+          ? `Recommended: ${recommended.name}.`
+          : "Your choice is remembered.";
+    settingsUI?.renderOllama();
     $(".privacy").textContent = cloud
       ? "YOUR ACCOUNT · LOCAL VOICE"
       : "LOCAL AI · LOCAL VOICE";
@@ -215,13 +229,14 @@ async function refresh({ quiet = false } = {}) {
       ? "CHATGPT INFERENCE"
       : "ON-DEVICE PROCESSING";
     $(".local-note p").textContent = cloud
-      ? "Chat uses your ChatGPT plan with OpenAI. Speech recognition and voice synthesis run on this Mac."
-      : "Chat and speech run on your machine using Ollama, whisper.cpp, and local TTS.";
+      ? "AI replies come from OpenAI using your ChatGPT plan. Speech recognition and the assistant’s voice run on this computer."
+      : "Everything runs on this computer: the AI model (Ollama), speech recognition and the voice. Only web search, weather, maps and images use the internet.";
+    $("#account-card").hidden = !cloud;
+    $("#ollama-card").hidden = cloud;
     $("#connect-banner").hidden = !cloud || (auth.signedIn && auth.planEnabled);
     $("#connect").textContent = auth.pending
       ? "Continue sign-in ↗"
       : "Continue with ChatGPT";
-    $("#account-card").hidden = !cloud;
     $("#intelligence-label").textContent = cloud
       ? "ChatGPT intelligence"
       : "Local intelligence";
@@ -279,9 +294,13 @@ async function refresh({ quiet = false } = {}) {
       $("#settings").close();
       $("#plan-welcome").showModal();
     }
-    $("#stt-state").textContent = status.stt
-      ? "whisper.cpp · ready"
-      : "Not running · see setup guide";
+    $("#stt-state").textContent = status.speech?.running
+      ? "Listening ready"
+      : status.stt
+        ? "Ready · starts on use"
+        : status.speech?.binary
+          ? "Needs a speech model"
+          : "Not installed";
     $("#tts-state").textContent = status.tts
       ? status.ttsProvider === "macos"
         ? "macOS · British English"
@@ -1071,6 +1090,7 @@ async function speak(text) {
     if (epoch !== speechEpoch) return;
     audioURL = URL.createObjectURL(blob);
     audio = new Audio(audioURL);
+    audio.volume = voiceVolume();
     audio.onended = () => {
       stopSpeech();
       rest();
@@ -1463,9 +1483,12 @@ $("#mic").addEventListener("click", async () => {
   if (!status.stt) {
     if (liveMode) endLive();
     notice(
-      "Microphone recognition is offline. Start whisper-server, then refresh connections in Settings.",
+      status.speech?.binary
+        ? "Speech recognition needs a one-time model download. Opening Settings → Microphone."
+        : "Speech recognition isn’t installed yet. Opening Settings → Microphone for the steps.",
     );
     $("#settings").showModal();
+    $("#speech-card")?.scrollIntoView({ block: "center" });
     return;
   }
   stopSpeech();
@@ -1474,11 +1497,7 @@ $("#mic").addEventListener("click", async () => {
   let stream, ctx;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-      },
+      audio: micConstraints(),
     });
     ctx = new AudioContext();
     await ctx.resume();
@@ -1526,7 +1545,7 @@ $("#mic").addEventListener("click", async () => {
     stream?.getTracks().forEach((t) => t.stop());
     if (ctx) await ctx.close();
     if (liveMode) endLive();
-    notice(`Microphone: ${e.message}`);
+    notice(micError(e));
     rest();
   } finally {
     recordStarting = false;
@@ -1642,6 +1661,29 @@ workspaceUI = initWorkspace({
     if (id === conversationId) $("#clear").click();
   },
 });
+settingsUI = initSettings({
+  api: apiFetch,
+  refresh,
+  speak,
+  stopSpeech,
+  workspaceUI,
+  isHosted,
+  getStatus: () => status,
+  onPreferences: () => {
+    applyName();
+    settingsUI?.renderPreferences();
+  },
+  openSetup: () => setupUI.open(),
+});
+setupUI = initSetup({
+  api: apiFetch,
+  refresh,
+  speak,
+  workspaceUI,
+  settingsUI,
+  getStatus: () => status,
+  onPreferences: () => applyName(),
+});
 log("Workspace initialised");
 refresh().then(async () => {
   try {
@@ -1688,6 +1730,10 @@ refresh().then(async () => {
     notice("Your saved conversation could not be restored: " + e.message);
   }
   restoreDraft();
+  if (!isHosted && status.version && !status.setupComplete) {
+    await settingsUI.load().catch(() => {});
+    setupUI.open();
+  }
 });
 
 function applyPanelEvent(event, reply) {

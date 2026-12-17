@@ -327,6 +327,49 @@ export class Workspace {
       .sort((a, b) => b.score - a.score || b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, 30);
   }
+  // Copies conversations, memories, notes and projects from another workspace
+  // (for example after switching provider). Items already present are skipped;
+  // nothing is removed from either workspace.
+  async copyFrom(from, to) {
+    const [source, sourceArchive] = await Promise.all([
+      this.get(from),
+      this.load(from, "archive"),
+    ]);
+    const counts = { chats: 0, memory: 0, notes: 0, projects: 0 };
+    await this.update(to, async (s) => {
+      const archive = await this.load(to, "archive");
+      const have = new Set([...s.chats, ...archive.chats].map((c) => c.id));
+      for (const chat of [...source.chats, ...sourceArchive.chats])
+        if (!have.has(chat.id)) {
+          archive.chats.push(chat);
+          counts.chats++;
+        }
+      archive.chats.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+      for (const m of source.memory)
+        if (s.memory.length < 100 && !s.memory.some((x) => x.text.toLowerCase() === m.text.toLowerCase())) {
+          s.memory.push(m);
+          counts.memory++;
+        }
+      for (const n of source.notes)
+        if (s.notes.length < 100 && !s.notes.some((x) => x.id === n.id || (x.title === n.title && x.content === n.content))) {
+          s.notes.push(n);
+          counts.notes++;
+        }
+      for (const p of source.projects || [])
+        if (s.projects.length < 40 && !s.projects.some((x) => x.name.toLowerCase() === p.name.toLowerCase())) {
+          s.projects.push(p);
+          counts.projects++;
+        }
+      // Copied chats go to the archive list first, then the newest return to recent.
+      const merged = [...s.chats, ...archive.chats].sort((a, b) =>
+        String(b.updatedAt).localeCompare(String(a.updatedAt)),
+      );
+      s.chats = merged.slice(0, RECENT_CHATS);
+      archive.chats = merged.slice(RECENT_CHATS);
+      await this.writeArea(to, "archive", archive);
+    });
+    return counts;
+  }
   async exportAll(account) {
     const [s, archive, { runs }] = await Promise.all([
       this.get(account),

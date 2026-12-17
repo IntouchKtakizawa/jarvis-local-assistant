@@ -109,7 +109,7 @@ export const journeys = [
   },
   {
     name: "conversation and draft survive a reload",
-    async run({ page, assert }) {
+    async run({ page, assert, base }) {
       const users = await userCount(page);
       await page.fill("#prompt", "unsent draft text");
       await page.waitForTimeout(400);
@@ -156,6 +156,54 @@ export const journeys = [
       await card.getByRole("button", { name: "Retry" }).click();
       await waitIdle();
       assert((await text(lastAssistant().locator(".message-content"))).includes("Are you there?"), "retry after reconnect");
+    },
+  },
+  {
+    name: "settings: test connection, model list and personalisation",
+    async run({ page, assert, base }) {
+      await page.keyboard.press("ControlOrMeta+Comma");
+      const settings = page.locator("#settings");
+      await settings.waitFor({ state: "visible" });
+      const models = await page.locator("#model option").allInnerTexts();
+      assert(models.some((m) => /recommended/i.test(m)), "no recommended model label: " + models.join(" | "));
+      await page.locator("#test-connection").click();
+      await page.locator("#test-result[data-ok=true]").waitFor({ timeout: 10000 });
+      await page.locator("#pref-style").selectOption("concise");
+      await page.locator("#prefs-form").getByRole("button", { name: "Save preferences" }).click();
+      await page.locator("#prefs-result", { hasText: "Saved." }).waitFor();
+      const ws = await (await page.request.get(base + "api/workspace")).json();
+      assert(ws.preferences?.style === "concise", "preference not stored: " + JSON.stringify(ws.preferences));
+    },
+  },
+  {
+    name: "advanced: diagnostics run and the exported log is sanitised",
+    async run({ page, assert, base }) {
+      await page.locator("#tab-advanced").click();
+      await page.locator("#run-diagnostics").click();
+      await page.waitForFunction(() => document.querySelectorAll("#diagnostics li[data-status]").length >= 6, null, { timeout: 10000 });
+      const log = await (await page.request.get(base + "api/diagnostics/export")).text();
+      assert(log.includes("JARVIS local service"), "log missing checks");
+      assert(!/Hello there|Robin|Echo:/.test(log), "log contains conversation or personal content");
+      await page.locator("#tab-basic").click();
+    },
+  },
+  {
+    name: "export all data, then delete everything only after typing DELETE",
+    async run({ page, assert, base }) {
+      const exported = await (await page.request.get(base + "api/export")).json();
+      assert(exported.format === "jarvis-workspace-export" && exported.conversations?.length > 0, "export missing chats");
+      await page.locator("#settings summary", { hasText: "Delete all my data" }).click();
+      await page.locator("#delete-confirm").fill("yes");
+      await page.locator("#delete-all-form").getByRole("button", { name: "Delete everything" }).click();
+      await page.waitForTimeout(400);
+      let ws = await (await page.request.get(base + "api/workspace")).json();
+      assert(ws.chats.length > 0, "data deleted without the exact confirmation");
+      await page.locator("#delete-confirm").fill("DELETE");
+      await page.locator("#delete-all-form").getByRole("button", { name: "Delete everything" }).click();
+      await page.locator("#delete-result", { hasText: "deleted" }).waitFor();
+      ws = await (await page.request.get(base + "api/workspace")).json();
+      assert(ws.chats.length === 0, "chats remain after delete-all");
+      await page.locator("#settings .close-button").click();
     },
   },
 ];

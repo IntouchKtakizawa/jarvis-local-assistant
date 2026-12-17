@@ -88,8 +88,32 @@ const send = async (text) => {
 const lastAssistant = () => page.locator(".message.assistant").last();
 const waitIdle = () => page.waitForFunction(() => !document.querySelector("#stop") || document.querySelector("#stop").hidden, null, { timeout: 15000 });
 
-await step("app loads and connects to the local model", async () => {
+await step("first run: setup wizard walks through every step and is remembered", async () => {
   await page.goto(base);
+  const setup = page.locator("#setup");
+  await setup.waitFor({ state: "visible", timeout: 10000 });
+  const button = (name) => setup.getByRole("button", { name, exact: true });
+  await setup.locator("input").first().fill("Robin");
+  await button("Get started").click();
+  await setup.getByText("JARVIS local service").waitFor();
+  await button("Continue").click();
+  await setup.getByText(/Connected — 2 models available/).waitFor({ timeout: 10000 });
+  await button("Continue").click();
+  await setup.getByRole("heading", { name: "Talk to JARVIS" }).waitFor();
+  await button("Continue").click();
+  await button("Send a test message").click();
+  await setup.getByText(/It works\./).waitFor({ timeout: 10000 });
+  await button("Continue").click();
+  await button("Start using JARVIS").click();
+  await setup.waitFor({ state: "hidden" });
+  assert((await page.locator("#hero-welcome h1").innerText()).includes("Robin"), "greeting does not use the chosen name");
+  await page.reload();
+  await page.waitForFunction(() => document.body.dataset.connected === "true", null, { timeout: 10000 });
+  await page.waitForTimeout(500);
+  assert(!(await setup.isVisible()), "setup wizard reappeared after completion");
+});
+
+await step("app loads and connects to the local model", async () => {
   await page.waitForFunction(() => document.body.dataset.connected === "true", null, { timeout: 10000 });
 });
 

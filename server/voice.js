@@ -32,7 +32,42 @@ export async function voiceStatus() {
   }
   return false;
 }
-export async function speak(text, signal) {
+let voiceCache = null;
+// Installed macOS voices: [{ name, locale }]. Cached for the process lifetime.
+export async function listVoices() {
+  if (ttsProvider !== "macos" || process.platform !== "darwin") return [];
+  if (voiceCache) return voiceCache;
+  const output = await new Promise((resolve) => {
+    const child = spawn("/usr/bin/say", ["-v", "?"], { timeout: 10000 });
+    let text = "";
+    child.stdout.on("data", (d) => (text += d));
+    child.on("error", () => resolve(""));
+    child.on("close", () => resolve(text));
+  });
+  voiceCache = output
+    .split("\n")
+    .map((line) => line.match(/^(.+?)\s+([a-z]{2,3}_[A-Z0-9]{2,3})\s+#/))
+    .filter(Boolean)
+    .map(([, name, locale]) => ({ name: name.trim(), locale: locale.replace("_", "-") }))
+    .filter((v, i, all) => all.findIndex((x) => x.name === v.name) === i);
+  return voiceCache;
+}
+// Remove markdown, code and links so replies sound natural when read aloud.
+export function speakable(text) {
+  return String(text)
+    .replace(/```[\s\S]*?```/g, " (code omitted) ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/https?:\/\/\S+/g, "link")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/\|/g, " ")
+    .replace(/[*_~>#]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+export async function speak(text, signal, { voice, rate } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "kenta-voice-"));
   const file = join(dir, "speech.wav");
   try {
@@ -41,9 +76,9 @@ export async function speak(text, signal) {
         "/usr/bin/say",
         [
           "-v",
-          process.env.MACOS_VOICE || "Daniel",
+          voice || process.env.MACOS_VOICE || "Daniel",
           "-r",
-          "170",
+          String(Math.round(rate || 175)),
           "--file-format=WAVE",
           "--data-format=LEI16@22050",
           "-o",

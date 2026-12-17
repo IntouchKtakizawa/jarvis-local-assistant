@@ -2,16 +2,27 @@ import { referenceInput } from "./references.js";
 import { CORE_PROMPT } from "./prompt.js";
 export const SYSTEM = CORE_PROMPT;
 export class OllamaProvider {
-  constructor(url, model) {
+  constructor(url, model, { temperature = null, contextLength = null } = {}) {
     this.url = url;
     this.model = model;
+    this.options = {};
+    if (Number.isFinite(temperature)) this.options.temperature = temperature;
+    if (Number.isFinite(contextLength)) this.options.num_ctx = contextLength;
   }
-  async models() {
-    const response = await fetch(`${this.url}/api/tags`, {
-      signal: AbortSignal.timeout(2500),
-    });
+  async models({ detailed = false } = {}) {
+    let response;
+    try {
+      response = await fetch(`${this.url}/api/tags`, {
+        signal: AbortSignal.timeout(2500),
+      });
+    } catch {
+      throw Object.assign(new Error("Ollama isn’t running on this computer."), {
+        code: "ollama_offline",
+      });
+    }
     if (!response.ok) throw new Error("Ollama model list unavailable");
-    return (await response.json()).models.map((m) => m.name);
+    const models = (await response.json()).models || [];
+    return detailed ? models : models.map((m) => m.name);
   }
   async agentTurn(input, model, tools, signal, instructions, onText) {
     const messages = [{ role: "system", content: instructions }];
@@ -48,6 +59,7 @@ export class OllamaProvider {
           function: { name, description, parameters },
         })),
         stream: true,
+        ...(Object.keys(this.options).length ? { options: this.options } : {}),
       }),
       signal,
     });
