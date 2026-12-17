@@ -288,6 +288,32 @@ export const journeys = [
     },
   },
   {
+    name: "phone width (390 px): no sideways scrolling in the main view, Settings or setup",
+    async run({ page, assert }) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const overflow = () =>
+        page.evaluate(() => {
+          const wide = [document.documentElement, ...document.querySelectorAll("dialog[open], dialog[open] *")].filter(
+            (e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== "hidden" && e.clientWidth > 0 && !e.matches("pre, code, pre *, .code-block *, select"),
+          );
+          return wide.map((e) => (e.id ? "#" + e.id : e.tagName.toLowerCase() + "." + e.className).slice(0, 60));
+        });
+      const found = [];
+      found.push(...(await overflow()));
+      await page.keyboard.press("ControlOrMeta+Comma");
+      await page.locator("#settings").waitFor({ state: "visible" });
+      found.push(...(await overflow()));
+      await page.locator("#settings .close-button").click();
+      await page.evaluate(() => document.querySelector("#setup") && document.querySelector("#setup").showModal());
+      if (await page.locator("#setup[open]").count()) {
+        found.push(...(await overflow()));
+        await page.evaluate(() => document.querySelector("#setup").close());
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+      assert(found.length === 0, "sideways overflow: " + [...new Set(found)].join(", "));
+    },
+  },
+  {
     name: "export all data, then delete everything only after typing DELETE",
     async run({ page, assert, base }) {
       const exported = await (await page.request.get(base + "api/export")).json();

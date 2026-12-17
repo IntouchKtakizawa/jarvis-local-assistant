@@ -124,8 +124,8 @@ so this branch must not be merged or pushed without approval.
 | 15 Leaflet | Fixed: loaded on first map | 5d50308 |
 | 16 Token storage | Unchanged (documented limitation) | — |
 | 17 Streaming | Fixed for both providers | 2b51035 |
-| 18–21 | Fixed | 02c6d2e, 807267e, 5d50308, this release |
-| 22 Pages build | Fixed: quote-agnostic rewrite, build fails on root-relative imports, website smoke test | this release (not deployed) |
+| 18–21 | Fixed | 02c6d2e, 807267e, 5d50308, 0b1af72 |
+| 22 Pages build | Fixed: quote-agnostic rewrite, build fails on root-relative imports, website smoke test | 0b1af72 (not deployed) |
 
 ## Hazard noted before implementation
 

@@ -30,7 +30,9 @@ async function executable(path) {
 }
 
 export class SpeechService {
-  constructor({ url, modelsDir, settings, env = process.env, fetcher = fetch }) {
+  constructor({ url, modelsDir, settings, env = process.env, fetcher = fetch, catalogue = SPEECH_MODELS, source = MODEL_SOURCE }) {
+    this.catalogue = catalogue; // overridable for tests
+    this.source = source;
     this.url = url;
     this.port = Number(new URL(url).port || 80);
     this.modelsDir = modelsDir;
@@ -59,7 +61,7 @@ export class SpeechService {
       return Promise.all(
         names.map(async (name) => ({
           name,
-          label: SPEECH_MODELS[name]?.label || name,
+          label: this.catalogue[name]?.label || name,
           mb: Math.round((await stat(join(this.modelsDir, name))).size / 1048576),
         })),
       );
@@ -103,7 +105,7 @@ export class SpeechService {
       selected: selected?.name || null,
       download: this.download && { ...this.download, controller: undefined },
       error: this.lastError,
-      catalogue: Object.entries(SPEECH_MODELS).map(([name, m]) => ({ name, ...m })),
+      catalogue: Object.entries(this.catalogue).map(([name, m]) => ({ name, ...m })),
     };
   }
   // Starts whisper-server if needed. Resolves once it answers HTTP.
@@ -177,7 +179,7 @@ export class SpeechService {
   }
   // Downloads one of the known models from the whisper.cpp model repository.
   startDownload(name) {
-    const info = SPEECH_MODELS[name];
+    const info = this.catalogue[name];
     if (!info) throw new SpeechError("Unknown speech model.", "invalid_model", 400);
     if (this.download?.state === "downloading")
       throw new SpeechError("A download is already running.", "busy", 409);
@@ -187,7 +189,7 @@ export class SpeechService {
       await mkdir(this.modelsDir, { recursive: true });
       const partial = join(this.modelsDir, name + ".partial");
       try {
-        const r = await this.fetch(MODEL_SOURCE + name, { signal: controller.signal, redirect: "follow" });
+        const r = await this.fetch(this.source + name, { signal: controller.signal, redirect: "follow" });
         if (!r.ok) throw new Error(`Download failed (${r.status}).`);
         job.total = Number(r.headers.get("content-length")) || job.total;
         const body = Readable.fromWeb(r.body);
