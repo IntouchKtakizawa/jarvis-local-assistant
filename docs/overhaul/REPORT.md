@@ -139,7 +139,7 @@ Not measured: behaviour on an 8 GB Mac (none available), and ChatGPT latency (ne
 | Usability | 45 | 78 | Setup wizard, actionable errors, Basic/Advanced settings, troubleshooting table. |
 | Performance | 65 | 72 | First-screen JavaScript −18 %, first spoken word about 1.3 s sooner; 8 GB machine not measured. |
 | Security | 70 | 76 | Local-only admin endpoints, redacted logs, typed confirmation; token storage unchanged. |
-| Maintainability | 60 | 74 | Server and UI split into focused modules; 26 new unit tests, E2E and website suites. `app.js` is still large (~1,800 lines). |
+| Maintainability | 60 | 74 | Server and UI split into focused modules; 26 new unit tests, E2E and website suites. `app.js` is still large (~1,970 lines). |
 
 ## 9. Remaining limitations
 
@@ -160,10 +160,10 @@ be35a03 fix: never delete saved chats; recover damaged workspace; one-step launc
 02c6d2e feat(voice): adaptive turn detection, error state, faster speech, tested voice loop
 5d50308 perf: load the map library on first use; fix map teardown error
 0b1af72 fix(pages): website build works again; docs, measurements and 0.5.0
-(final)  test: speech-model download, real-data check, phone-width check; final report
+13bdad2 test: speech-model download, phone-width layout; final overhaul report
 ```
 
-**Files:** 40 files, about 5,900 lines added and 580 removed. New:
+**Files:** 41 files, about 6,100 lines added and 570 removed. New:
 
 - `server/settings.js`, `models.js`, `speech.js`, `diagnostics.js`
 - `public/settings-ui.js`, `setup-ui.js`, `chat-tools.js`, `voice-core.js`
