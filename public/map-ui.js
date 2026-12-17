@@ -4,6 +4,26 @@ const el = (tag, cls, text) => {
   if (text !== undefined) e.textContent = text;
   return e;
 };
+// Leaflet (about 160 KB) is loaded the first time a map is shown, not at startup.
+let leaflet = null;
+function loadLeaflet() {
+  if (window.L) return Promise.resolve();
+  leaflet ??= new Promise((resolve, reject) => {
+    const css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = "/vendor/leaflet.css";
+    const script = document.createElement("script");
+    script.src = "/vendor/leaflet.js";
+    script.onload = () => resolve();
+    script.onerror = () => {
+      leaflet = null;
+      script.remove();
+      reject(new Error("map library unavailable"));
+    };
+    document.head.append(css, script);
+  });
+  return leaflet;
+}
 export function renderMap(data, reply) {
   const card = el("section", "map-card"),
     header = el("div", "panel-heading"),
@@ -27,59 +47,68 @@ export function renderMap(data, reply) {
   foot.append(reset);
   card.append(header, surface, foot);
   reply.el.insertBefore(card, reply.content);
-  if (!window.L) {
-    surface.textContent =
-      "The map library did not load. Refresh Jarvis to try again.";
-    return;
-  }
-  const map = L.map(surface, { scrollWheelZoom: false });
-  const [south, north, west, east] = data.bounds;
-  const fit = () =>
-    map.fitBounds(
-      [
-        [south, west],
-        [north, east],
-      ],
-      { padding: [22, 22], maxZoom: 14 },
-    );
-  fit();
-  const tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19,
-    referrerPolicy: "strict-origin-when-cross-origin",
-    attribution:
-      '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>',
-  });
-  let loaded = 0;
-  tiles.on("tileload", () => {
-    loaded++;
-    surface.dataset.loaded = String(loaded);
-  });
-  tiles.on("tileerror", () => {
-    if (!loaded) {
-      foot.firstChild.textContent =
-        "Map tiles are unavailable. Use Open map to view this place.";
-    }
-  });
-  tiles.addTo(map);
-  const marker = L.circleMarker([data.lat, data.lon], {
-    radius: 7,
-    color: "#fff",
-    weight: 2,
-    fillColor: "#168ebd",
-    fillOpacity: 1,
-  }).addTo(map);
-  const label = el("strong", "", data.title);
-  marker.bindPopup(label);
-  reset.addEventListener("click", fit);
-  const observer = new ResizeObserver(() => map.invalidateSize());
-  observer.observe(surface);
-  card.addEventListener(
-    "jarvis-dispose",
+  surface.textContent = "Loading map…";
+  loadLeaflet().then(
+    () => card.isConnected && draw(),
     () => {
-      observer.disconnect();
-      map.remove();
+      surface.textContent = "The map library did not load. Use Open map to view this place.";
     },
-    { once: true },
   );
-  setTimeout(() => map.invalidateSize(), 50);
+  function draw() {
+    surface.textContent = "";
+    const map = L.map(surface, { scrollWheelZoom: false });
+    const [south, north, west, east] = data.bounds;
+    const fit = () =>
+      map.fitBounds(
+        [
+          [south, west],
+          [north, east],
+        ],
+        { padding: [22, 22], maxZoom: 14 },
+      );
+    fit();
+    const tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      referrerPolicy: "strict-origin-when-cross-origin",
+      attribution:
+        '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>',
+    });
+    let loaded = 0;
+    tiles.on("tileload", () => {
+      loaded++;
+      surface.dataset.loaded = String(loaded);
+    });
+    tiles.on("tileerror", () => {
+      if (!loaded) {
+        foot.firstChild.textContent =
+          "Map tiles are unavailable. Use Open map to view this place.";
+      }
+    });
+    tiles.addTo(map);
+    const marker = L.circleMarker([data.lat, data.lon], {
+      radius: 7,
+      color: "#fff",
+      weight: 2,
+      fillColor: "#168ebd",
+      fillOpacity: 1,
+    }).addTo(map);
+    const label = el("strong", "", data.title);
+    marker.bindPopup(label);
+    reset.addEventListener("click", fit);
+    let removed = false;
+    const resize = () => !removed && map.invalidateSize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(surface);
+    card.addEventListener(
+      "jarvis-dispose",
+      () => {
+        removed = true;
+        observer.disconnect();
+        map.stop();
+        map.remove();
+      },
+      { once: true },
+    );
+    setTimeout(resize, 50);
+  }
 }

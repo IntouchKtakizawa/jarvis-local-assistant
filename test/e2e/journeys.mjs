@@ -204,6 +204,28 @@ export const journeys = [
     },
   },
   {
+    name: "map library loads only when a map is shown",
+    async run({ page, assert }) {
+      assert(!(await page.evaluate(() => Boolean(window.L))), "Leaflet loaded at startup");
+      await page.route("https://tile.openstreetmap.org/**", (route) => route.abort());
+      await page.evaluate(async () => {
+        const { renderMap } = await import("/map-ui.js");
+        const host = document.createElement("div");
+        const content = document.createElement("div");
+        host.append(content);
+        host.id = "map-test";
+        document.body.append(host);
+        renderMap({ title: "Test", description: "", source: "https://www.openstreetmap.org/", lat: 13.75, lon: 100.5, bounds: [13.5, 14, 100.3, 100.8] }, { el: host, content });
+      });
+      await page.waitForSelector("#map-test .leaflet-container", { timeout: 10000 });
+      await page.evaluate(() => {
+        document.querySelector("#map-test .map-card").dispatchEvent(new Event("jarvis-dispose"));
+        document.querySelector("#map-test").remove();
+      });
+      await page.unroute("https://tile.openstreetmap.org/**");
+    },
+  },
+  {
     name: "settings: test connection, model list and personalisation",
     async run({ page, assert, base }) {
       await page.keyboard.press("ControlOrMeta+Comma");
