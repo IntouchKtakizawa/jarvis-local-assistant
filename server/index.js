@@ -133,6 +133,7 @@ const files = {
   "/chat-tools.js": ["chat-tools.js", "text/javascript"],
   "/settings-ui.js": ["settings-ui.js", "text/javascript"],
   "/setup-ui.js": ["setup-ui.js", "text/javascript"],
+  "/voice-core.js": ["voice-core.js", "text/javascript"],
 };
 const vendors = {
   "/vendor/leaflet.js": ["leaflet/dist/leaflet.js", "text/javascript"],

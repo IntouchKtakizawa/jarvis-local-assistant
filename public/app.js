@@ -5,6 +5,7 @@ import { renderMessage } from "./message-ui.js";
 import { copyText, flash, autoTitle, explainError } from "./chat-tools.js";
 import { initSettings, micConstraints, silenceMs, voiceVolume, micError } from "./settings-ui.js";
 import { initSetup } from "./setup-ui.js";
+import { createVAD, speechChunks } from "./voice-core.js";
 import { renderMap } from "./map-ui.js";
 import { renderPlanner } from "./planner-ui.js";
 import { renderWeather } from "./weather-ui.js";
@@ -21,7 +22,9 @@ let authPolling = null,
   authWorking = false,
   activeAccount = null;
 let liveMode = false,
-  liveTimer = null;
+  liveTimer = null,
+  liveMisses = 0,
+  errorTimer = null;
 let transcript = [],
   conversationId = null,
   restoring = false,
@@ -75,7 +78,7 @@ function applyName() {
   if (heading) heading.textContent = name ? `${name}?` : "";
   const h1 = document.querySelector("#hero-welcome h1");
   if (h1?.firstChild?.nodeType === 3)
-    h1.firstChild.textContent = name ? "What’s on your mind, " : "What’s on your mind?";
+    h1.firstChild.textContent = name ? "What’s on your mind" : "What’s on your mind?"; // the stylesheet adds ", " before the name
   const owner = document.querySelector("#workspace-owner");
   if (owner) owner.textContent = name ? `${name}’s workspace` : "Your workspace";
   const avatar = document.querySelector("#workspace-avatar");
@@ -110,8 +113,10 @@ const states = {
     "A thought, out loud.",
     "Your local assistant is speaking.",
   ],
+  error: ["NEEDS ATTENTION", "Something went wrong.", ""],
 };
 function state(name) {
+  clearTimeout(errorTimer);
   document.body.dataset.state = name;
   $("#talk-label").textContent =
     name === "listening"
@@ -126,10 +131,24 @@ function state(name) {
   $("#state").textContent = s[0];
   $("#hud-state").textContent = s[0];
   $("#state-title").textContent = s[1];
-  $("#state-detail").textContent = s[2];
+  $("#state-detail").textContent =
+    name === "listening"
+      ? liveMode
+        ? "Speak naturally — I’ll send it when you pause."
+        : "Click the microphone again to finish."
+      : s[2];
 }
 function rest() {
   state(status.connected ? "idle" : "offline");
+}
+// Voice problems get a visible Error state with the reason, then settle back.
+function voiceError(message) {
+  state("error");
+  $("#state-detail").textContent = message;
+  notice(message);
+  errorTimer = setTimeout(() => {
+    if (document.body.dataset.state === "error") rest();
+  }, 6000);
 }
 function notice(text = "") {
   $("#notice").textContent = text;
@@ -1042,6 +1061,7 @@ $("#live").addEventListener("click", () => {
     return;
   }
   liveMode = true;
+  liveMisses = 0;
   $("#live-end").hidden = false;
   $("#live").setAttribute("aria-pressed", "true");
   $("#live").lastChild.textContent = " End live voice";
@@ -1071,43 +1091,63 @@ function stopSpeech() {
     audioURL = null;
   }
 }
-async function speak(text) {
-  stopSpeech();
-  const epoch = speechEpoch;
-  speechController = new AbortController();
-  $("#test-voice").textContent = "Stop voice ■";
-  state("speaking");
-  log("Synthesising local speech");
-  try {
-    const response = await apiFetch("/api/speak", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: text.slice(0, 5000) }),
-      signal: speechController.signal,
-    });
-    if (!response.ok) throw new Error((await response.json()).error);
-    const blob = await response.blob();
-    if (epoch !== speechEpoch) return;
+function playBlob(blob) {
+  return new Promise((resolve, reject) => {
+    if (audioURL) URL.revokeObjectURL(audioURL);
     audioURL = URL.createObjectURL(blob);
     audio = new Audio(audioURL);
     audio.volume = voiceVolume();
-    audio.onended = () => {
-      stopSpeech();
-      rest();
-      queueListen();
-    };
-    await audio.play();
-    log("Playing assistant voice");
+    audio.onended = resolve;
+    audio.onerror = () => reject(new Error("This computer couldn’t play the assistant’s voice."));
+    audio.play().catch(reject);
+  });
+}
+// Speaks a reply sentence by sentence: the first piece plays while the next
+// one is synthesised, so long replies start talking almost immediately.
+async function speak(text) {
+  stopSpeech();
+  const chunks = speechChunks(text).slice(0, 60);
+  if (!chunks.length) return;
+  const epoch = speechEpoch;
+  speechController = new AbortController();
+  const { signal } = speechController;
+  $("#test-voice").textContent = "Stop voice ■";
+  state("speaking");
+  log("Synthesising local speech");
+  const synth = (piece) => {
+    const p = apiFetch("/api/speak", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: piece }),
+      signal,
+    }).then(async (response) => {
+      if (!response.ok) throw new Error((await response.json()).error);
+      return response.blob();
+    });
+    p.catch(() => {}); // awaited below; avoid an unhandled rejection if stopped first
+    return p;
+  };
+  try {
+    let next = synth(chunks[0]);
+    for (let i = 0; i < chunks.length; i++) {
+      const blob = await next;
+      if (epoch !== speechEpoch) return;
+      next = i + 1 < chunks.length ? synth(chunks[i + 1]) : null;
+      if (i === 0) log("Playing assistant voice");
+      await playBlob(blob);
+      if (epoch !== speechEpoch) return;
+    }
+    stopSpeech();
+    rest();
+    queueListen();
   } catch (e) {
     if (epoch !== speechEpoch) return;
     if (liveMode) endLive();
-    notice(
-      e.name === "NotAllowedError"
-        ? "Click a reply’s “Listen” button to allow audio playback."
-        : e.message,
-    );
     stopSpeech();
-    rest();
+    if (e.name === "NotAllowedError") {
+      notice("Click a reply’s “Listen” button to allow audio playback.");
+      rest();
+    } else voiceError("Voice: " + e.message);
   }
 }
 async function send(override) {
@@ -1425,10 +1465,22 @@ async function finishRecording() {
     rest();
     return;
   }
+  if (r.noSpeech) {
+    // Nothing was said: never send noise or an empty fragment.
+    updateControls();
+    rest();
+    if (liveMode && ++liveMisses >= 2) {
+      endLive();
+      notice("Live voice paused because I didn’t hear anything. Press Start live voice to continue.");
+    } else queueListen();
+    return;
+  }
+  liveMisses = 0;
   busy = true;
   controller = new AbortController();
   updateControls();
   state("transcribing");
+  let failure = null;
   try {
     const samples = new Float32Array(
       r.chunks.reduce((n, c) => n + c.length, 0),
@@ -1459,18 +1511,16 @@ async function finishRecording() {
     log("Local transcription complete");
     $("#prompt").focus();
   } catch (e) {
-    notice(
-      e.name === "AbortError"
-        ? "Transcription stopped."
-        : `Speech recognition: ${e.message}`,
-    );
+    failure = e.name === "AbortError" ? null : `Speech recognition: ${e.message}`;
+    if (!failure) notice("Transcription stopped.");
     if (liveMode) endLive();
     log("Transcription ended");
   } finally {
     controller = null;
     busy = false;
     updateControls();
-    rest();
+    if (failure) voiceError(failure);
+    else rest();
   }
   if (liveMode) {
     if ($("#prompt").value.trim()) await send();
@@ -1513,6 +1563,7 @@ $("#mic").addEventListener("click", async () => {
       mute,
       chunks: [],
       rate: ctx.sampleRate,
+      vad: liveMode ? createVAD({ silenceMs: silenceMs() }) : null,
     };
     recording = r;
     processor.onaudioprocess = (e) => {
@@ -1523,12 +1574,12 @@ $("#mic").addEventListener("click", async () => {
       for (const s of samples) power += s * s;
       const level = Math.sqrt(power / samples.length);
       document.body.style.setProperty("--level", Math.min(1, level * 8));
-      if (liveMode) {
-        const now = performance.now();
-        if (level > 0.018) {
-          r.heard = true;
-          r.lastVoice = now;
-        } else if (r.heard && now - r.lastVoice > 1500) finishRecording();
+      if (r.vad) {
+        const result = r.vad.push(level, performance.now(), (samples.length / r.rate) * 1000);
+        if (result === "no-speech") {
+          r.noSpeech = true;
+          finishRecording();
+        } else if (result === "end") finishRecording();
       }
     };
     source.connect(processor);
@@ -1538,15 +1589,18 @@ $("#mic").addEventListener("click", async () => {
     $("#mic").textContent = "■";
     $("#mic").setAttribute("aria-label", "Finish recording");
     $("#mic").setAttribute("aria-pressed", "true");
-    notice("Recording locally · maximum 45 seconds. Click ■ to finish.");
+    notice(
+      liveMode
+        ? "Listening locally · pause to send."
+        : "Recording locally · maximum 45 seconds. Click ■ to finish.",
+    );
     state("listening");
     log("Microphone opened · local capture");
   } catch (e) {
     stream?.getTracks().forEach((t) => t.stop());
     if (ctx) await ctx.close();
     if (liveMode) endLive();
-    notice(micError(e));
-    rest();
+    voiceError(micError(e));
   } finally {
     recordStarting = false;
     updateControls();

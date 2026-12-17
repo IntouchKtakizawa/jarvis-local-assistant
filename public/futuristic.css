@@ -2238,6 +2238,9 @@ body[data-state="speaking"] .hud-ring-inner {
 .welcome h1 > span:before {
   content: ", ";
 }
+.welcome h1 > span:empty:before {
+  content: none;
+}
 @media (max-width: 540px) {
   .welcome h1 > span:before {
     content: none;

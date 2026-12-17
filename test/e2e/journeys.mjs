@@ -159,6 +159,51 @@ export const journeys = [
     },
   },
   {
+    name: "live voice: listen, transcribe once, answer, speak, then release the microphone",
+    async run({ page, assert, whisper, lastAssistant }) {
+      await page.evaluate(() => (window.__states = []));
+      const before = whisper.stats.requests;
+      await page.locator("#view-toggle").click();
+      await page.locator("#live").click();
+      await page.waitForFunction(
+        () => [...document.querySelectorAll(".message.user")].some((m) => m.textContent.includes("what time is it")),
+        null,
+        { timeout: 20000 },
+      );
+      await page.waitForFunction(() => document.body.dataset.state === "speaking", null, { timeout: 20000 });
+      assert(whisper.stats.requests === before + 1, `expected one transcription, got ${whisper.stats.requests - before}`);
+      assert(whisper.stats.bytes > 30000, "recording too small to contain the utterance");
+      assert((await lastAssistant().locator(".message-content").innerText()).includes("Echo: what time is it"), "no answer to the spoken question");
+      // Ending live voice stops speech at once and releases the microphone.
+      await page.locator("#live-end").click();
+      await page.waitForFunction(() => document.body.dataset.state === "idle", null, { timeout: 3000 });
+      const open = await page.evaluate(() => window.__streams.flatMap((s) => s.getTracks()).filter((t) => t.readyState === "live").length);
+      assert(open === 0, `${open} microphone track(s) still open`);
+      const states = await page.evaluate(() => window.__states);
+      for (const s of ["listening", "transcribing", "thinking", "speaking"])
+        assert(states.includes(s), `state ${s} never shown: ${states.join(" → ")}`);
+      await page.locator("#view-toggle").click();
+    },
+  },
+  {
+    name: "speaking can be interrupted by the microphone; dictation fills the box without sending",
+    async run({ page, assert, lastAssistant }) {
+      const users = await page.locator(".message.user").count();
+      await lastAssistant().getByRole("button", { name: /Listen/ }).click();
+      await page.waitForFunction(() => document.body.dataset.state === "speaking", null, { timeout: 15000 });
+      await page.locator("#mic").click();
+      await page.waitForFunction(() => document.body.dataset.state === "listening", null, { timeout: 3000 });
+      assert(await page.locator("#voice-stop").isHidden(), "speech kept playing after the interruption");
+      await page.waitForTimeout(2500);
+      await page.locator("#mic").click();
+      await page.waitForFunction(() => document.querySelector("#prompt").value.includes("what time is it"), null, { timeout: 10000 });
+      assert((await page.locator(".message.user").count()) === users, "dictation was sent without review");
+      const open = await page.evaluate(() => window.__streams.flatMap((s) => s.getTracks()).filter((t) => t.readyState === "live").length);
+      assert(open === 0, "microphone left open after dictation");
+      await page.fill("#prompt", "");
+    },
+  },
+  {
     name: "settings: test connection, model list and personalisation",
     async run({ page, assert, base }) {
       await page.keyboard.press("ControlOrMeta+Comma");

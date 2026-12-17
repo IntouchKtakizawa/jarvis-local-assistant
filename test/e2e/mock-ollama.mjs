@@ -71,3 +71,27 @@ export function startMockOllama(port = 0) {
     ),
   );
 }
+
+// A stand-in for whisper.cpp's whisper-server: answers the health probe and
+// returns a fixed transcript for every recording it receives.
+export function startMockWhisper(port = 0) {
+  const stats = { requests: 0, bytes: 0, text: "what time is it" };
+  const server = http.createServer(async (req, res) => {
+    if (req.method === "GET" && req.url === "/") return res.end("whisper mock");
+    if (req.method === "POST" && req.url === "/inference") {
+      let size = 0;
+      for await (const chunk of req) size += chunk.length;
+      stats.requests++;
+      stats.bytes = size;
+      res.setHeader("Content-Type", "application/json");
+      return res.end(JSON.stringify({ text: stats.text }));
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+  return new Promise((resolve) =>
+    server.listen(port, "127.0.0.1", () =>
+      resolve({ server, stats, url: `http://127.0.0.1:${server.address().port}` }),
+    ),
+  );
+}
