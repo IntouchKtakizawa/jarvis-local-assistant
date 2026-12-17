@@ -3198,8 +3198,7 @@ body[data-conversation="true"] #state {
 .error-card {
   margin-top: 10px;
   padding: 14px 16px;
-  border: 1px solid #6b4a3a;
-  border-left: 3px solid #ebc791;
+  border: 1px solid #8a5f45;
   border-radius: 12px;
   background: #1d1a1c;
   color: #e6d8c8;
